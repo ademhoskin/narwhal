@@ -160,6 +160,8 @@ public static class App
             case "install-units":
             case "install-guard":
                 return await AgentCommands.RunAsync(args, cancellationToken);
+            case "keys":
+                return KeysCommand.Run(options, reporter);
         }
 
         var context = CommandContext.Create(options);
@@ -170,7 +172,11 @@ public static class App
             "build" => await BuildCommands.BuildAsync(context, options, cancellationToken),
             "verify" => await BuildCommands.VerifyAsync(context, options, cancellationToken),
             "push" => await BuildCommands.PushAsync(context, options, cancellationToken),
-            "up" or "deploy" => await RunCommands.UpAsync(context, options, cancellationToken),
+            "up" => await RunCommands.UpAsync(context, options, cancellationToken),
+            "deploy" when options.Value("target") is not null || context.Manifest.Cloud.DefaultTarget is not null =>
+                await DeployCommand.RunAsync(context, options, cancellationToken),
+            "deploy" => await RunCommands.UpAsync(context, options, cancellationToken),
+            "targets" => TargetsCommand.Run(context, options, reporter),
             "down" => await RunCommands.DownAsync(context, options, cancellationToken),
             "ps" => await RunCommands.PsAsync(context, cancellationToken),
             "logs" => await RunCommands.LogsAsync(context, options, cancellationToken),

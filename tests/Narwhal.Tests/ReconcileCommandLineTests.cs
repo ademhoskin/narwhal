@@ -41,11 +41,11 @@ public class ReconcileCommandLineTests
     }
 
     [Fact]
-    public void DeployStillMapsToUp()
+    public void DeployResolvesToItsOwnSpec()
     {
         var options = CommandLine.Parse(["deploy"]);
 
         Assert.Equal("deploy", options.Command);
-        Assert.Equal("up", CommandLine.Find("deploy")!.Name);
+        Assert.Equal("deploy", CommandLine.Find("deploy")!.Name);
     }
 }

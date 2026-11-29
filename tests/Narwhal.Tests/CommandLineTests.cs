@@ -88,11 +88,12 @@ public class CommandLineTests
     }
 
     [Fact]
-    public void MapsDeployToUp()
+    public void ResolvesDeployToItsOwnSpec()
     {
         var options = CommandLine.Parse(["deploy"]);
+
         Assert.Equal("deploy", options.Command);
-        Assert.NotNull(CommandLine.Find(options.Command));
+        Assert.Equal("deploy", CommandLine.Find(options.Command)!.Name);
     }
 
     [Fact]

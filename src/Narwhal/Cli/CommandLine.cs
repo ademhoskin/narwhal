@@ -63,6 +63,11 @@ public static class CommandLine
         new("up", "build images and start the service container",
             "narwhal up [service...] [--build] [--no-build] [--wait <seconds>]",
             ["wait"], ["build", "no-build"]),
+        new("deploy", "build, push and sign a desired artifact for a cloud target",
+            "narwhal deploy [service...] [--target <name>] [--dry-run] [--generation <n>] [--no-wait] [--build] [--no-build] [--wait <seconds>]",
+            ["target", "generation", "wait"], ["dry-run", "no-wait", "build", "no-build"],
+            "Without --target or a configured [cloud].default_target, deploy behaves exactly like 'narwhal up'. " +
+            "Images are built and pushed before --dry-run exits; only the desired artifact is withheld."),
         new("down", "stop and remove this project's containers",
             "narwhal down [--volumes]",
             [], ["volumes"]),
@@ -87,6 +92,11 @@ public static class CommandLine
             "narwhal status [--config <path>] [--target <target_id>] [--json] [--watch]",
             ["config", "target"], ["watch"],
             "Reads the signed status artifact and verifies it against the target's registered status public keys."),
+        new("targets", "list configured cloud targets",
+            "narwhal targets [--json]", [], []),
+        new("keys", "generate or export desired-state signing keys",
+            "narwhal keys generate --out <path> [--force]\nnarwhal keys export-public --key <path>",
+            ["out", "key"], ["force"]),
         new("push", "push built images to their registries",
             "narwhal push [service...] [--system <system>]...", ["system"], []),
         new("verify", "rebuild and prove images match the lock file",
@@ -95,7 +105,7 @@ public static class CommandLine
     ];
 
     public static CommandSpec? Find(string name) =>
-        Commands.FirstOrDefault(c => c.Name == name) ?? (name == "deploy" ? Commands.First(c => c.Name == "up") : null);
+        Commands.FirstOrDefault(c => c.Name == name);
 
     public static CliOptions Parse(string[] args)
     {

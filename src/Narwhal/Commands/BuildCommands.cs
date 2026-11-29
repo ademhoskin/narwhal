@@ -336,7 +336,7 @@ public static class BuildCommands
             try
             {
                 if (systems.Count == 1)
-                    await PushPlatformAsync(ctx, service, reference, systems[0], cancellationToken);
+                    await PushServiceAsync(ctx, service, systems[0], reference, cancellationToken);
                 else
                     await PushIndexAsync(ctx, service, reference, systems, cancellationToken);
             }
@@ -350,9 +350,9 @@ public static class BuildCommands
         return 0;
     }
 
-    /// <summary>Push one platform's locked image id.</summary>
-    private static async Task PushPlatformAsync(CommandContext ctx, ServiceSpec service, string reference,
-        string system, CancellationToken cancellationToken)
+    /// <summary>Push one platform's locked image to an explicit <c>registry/repo:tag</c> destination.</summary>
+    internal static async Task PushServiceAsync(CommandContext ctx, ServiceSpec service, string system,
+        string reference, CancellationToken cancellationToken)
     {
         var locked = RequireLockedPlatform(ctx, service, system);
 
