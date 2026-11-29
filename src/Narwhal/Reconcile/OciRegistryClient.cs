@@ -21,6 +21,15 @@ public interface IRegistryClient
     Task<byte[]> GetBlobAsync(string repository, string digest, CancellationToken cancellationToken);
 }
 
+/// <summary>A fetched manifest as raw bytes, with the digest the registry reported or the pinned reference deduced.</summary>
+public sealed record RawManifest(string Digest, byte[] Bytes);
+
+/// <summary>Fetches a manifest without interpreting it, split out for hermetic tests.</summary>
+public interface IRawManifestReader
+{
+    Task<RawManifest> FetchRawManifestAsync(string repository, string reference, CancellationToken cancellationToken);
+}
+
 /// <summary>The result of pushing an OCI manifest.</summary>
 public sealed record RegistryPushResult(string Digest, string Reference);
 
@@ -38,7 +47,7 @@ public sealed class RegistryManifestRejectedException(int statusCode, string mes
 }
 
 /// <summary>OCI Distribution client backed by the <c>oras</c> CLI, invoked without a shell.</summary>
-public sealed class OciRegistryClient : IRegistryClient, IStatusRegistry, IDisposable
+public sealed class OciRegistryClient : IRegistryClient, IStatusRegistry, IRawManifestReader, IDisposable
 {
     public const long MaximumBlobBytes = 256L * 1024 * 1024;
     public const long MaximumManifestBytes = 64L * 1024 * 1024;
@@ -130,6 +139,26 @@ public sealed class OciRegistryClient : IRegistryClient, IStatusRegistry, IDispo
         Func<IReadOnlyList<ArtifactLayer>, SelectedArtifactLayers> select,
         CancellationToken cancellationToken)
     {
+        var (bytes, digest) = await FetchManifestBytesAsync(repository, reference, cancellationToken);
+        var layers = OciManifestParser.Parse(bytes, repository, reference);
+        return new RegistryManifest(digest, bytes, layers, select(layers));
+    }
+
+    /// <summary>Fetches a manifest as raw bytes with no layer selection or interpretation.</summary>
+    public async Task<RawManifest> FetchRawManifestAsync(
+        string repository,
+        string reference,
+        CancellationToken cancellationToken)
+    {
+        var (bytes, digest) = await FetchManifestBytesAsync(repository, reference, cancellationToken);
+        return new RawManifest(digest, bytes);
+    }
+
+    private async Task<(byte[] Bytes, string Digest)> FetchManifestBytesAsync(
+        string repository,
+        string reference,
+        CancellationToken cancellationToken)
+    {
         var path = TempPath("manifest-", ".json");
         var target = Reference(repository, reference);
         byte[] bytes;
@@ -161,8 +190,7 @@ public sealed class OciRegistryClient : IRegistryClient, IStatusRegistry, IDispo
         if (CloudPatterns.Digest().IsMatch(reference) && !string.Equals(reference, digest, StringComparison.Ordinal))
             throw new RegistryException($"manifest bytes do not match the pinned digest for {repository}:{reference}");
 
-        var layers = OciManifestParser.Parse(bytes, repository, reference);
-        return new RegistryManifest(digest, bytes, layers, select(layers));
+        return (bytes, digest);
     }
 
     public async Task<byte[]> GetBlobAsync(string repository, string digest, CancellationToken cancellationToken)
