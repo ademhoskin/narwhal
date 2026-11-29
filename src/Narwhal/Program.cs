@@ -176,6 +176,7 @@ public static class App
             "deploy" when options.Value("target") is not null || context.Manifest.Cloud.DefaultTarget is not null =>
                 await DeployCommand.RunAsync(context, options, cancellationToken),
             "deploy" => await RunCommands.UpAsync(context, options, cancellationToken),
+            "rollback" => await RollbackCommand.RunAsync(context, options, cancellationToken),
             "targets" => TargetsCommand.Run(context, options, reporter),
             "down" => await RunCommands.DownAsync(context, options, cancellationToken),
             "ps" => await RunCommands.PsAsync(context, cancellationToken),

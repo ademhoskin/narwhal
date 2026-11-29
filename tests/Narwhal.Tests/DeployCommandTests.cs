@@ -205,6 +205,24 @@ public class DeployCommandTests
     }
 
     [Fact]
+    public async Task GivenAServiceSubsetWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var images = new FakeImages();
+        var store = new FakeStore();
+        var request = Request(manifest);
+        request = request with { Services = [manifest.Services[0]] };
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(request, images, store, new FakeStatusWait()));
+
+        Assert.Contains("service subsets are not supported", error.Message, StringComparison.Ordinal);
+        Assert.False(images.EnsureCalled);
+        Assert.Empty(images.Pushed);
+        Assert.Empty(store.Published);
+    }
+
+    [Fact]
     public async Task GivenNoCurrentArtifactWhenDeployRunsThenGenerationIsOne()
     {
         var (manifest, _) = LoadDeployableManifest(ProdTarget);

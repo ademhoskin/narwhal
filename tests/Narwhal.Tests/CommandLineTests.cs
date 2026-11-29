@@ -130,6 +130,31 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void RollbackParsesItsOptions()
+    {
+        var options = CommandLine.Parse([
+            "rollback", "--target", "prod", "--to-generation", "3", "--no-wait", "--wait", "30", "--dry-run"]);
+
+        Assert.Equal("rollback", options.Command);
+        Assert.Equal("prod", options.Value("target"));
+        Assert.Equal(3, options.IntValue("to-generation"));
+        Assert.True(options.Flag("no-wait"));
+        Assert.Equal(30, options.IntValue("wait"));
+        Assert.True(options.Flag("dry-run"));
+    }
+
+    [Fact]
+    public void RollbackIsRegisteredInTheCommandTable()
+    {
+        var spec = CommandLine.Find("rollback");
+
+        Assert.NotNull(spec);
+        Assert.Contains("--target", spec!.Usage, StringComparison.Ordinal);
+        Assert.Contains("--to-generation", spec.Usage, StringComparison.Ordinal);
+        Assert.Contains("--dry-run", spec.Usage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void HelpListsTheAgentSubcommands()
     {
         var usage = CommandLine.Usage();

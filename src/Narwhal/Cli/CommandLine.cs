@@ -68,6 +68,11 @@ public static class CommandLine
             ["target", "generation", "wait"], ["dry-run", "no-wait", "build", "no-build"],
             "Without --target or a configured [cloud].default_target, deploy behaves exactly like 'narwhal up'. " +
             "Images are built and pushed before --dry-run exits; only the desired artifact is withheld."),
+        new("rollback", "republish a previous generation's payload for a cloud target",
+            "narwhal rollback [--target <name>] [--to-generation <n>] [--no-wait] [--wait <seconds>] [--dry-run]",
+            ["target", "to-generation", "wait"], ["no-wait", "dry-run"],
+            "Republishes the payload of the last applied generation (or --to-generation <n>) as a new, " +
+            "higher generation; the desired tag never moves backwards."),
         new("down", "stop and remove this project's containers",
             "narwhal down [--volumes]",
             [], ["volumes"]),

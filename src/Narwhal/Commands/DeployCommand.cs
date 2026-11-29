@@ -105,6 +105,10 @@ public static class DeployCommand
         var manifest = request.Manifest;
         var cloud = manifest.Cloud;
         var name = request.TargetName;
+        if (request.Services.Count > 0 && request.Services.Count < manifest.Services.Count)
+            throw new UsageException(
+                "narwhal deploy publishes the whole project document; service subsets are not supported in v1"
+                + " (omit the service names or name every service)");
         if (!cloud.Targets.TryGetValue(name, out var target))
             throw new UsageException(
                 $"unknown target '{name}' (known: {string.Join(", ", cloud.Targets.Keys.OrderBy(key => key, StringComparer.Ordinal))})");
@@ -359,11 +363,12 @@ public static class DeployCommand
         var imageAuth = OperatorRegistryAuth.Image(
             stateAuth,
             string.Equals(imageRegistry, stateRegistry, StringComparison.Ordinal));
+        var registries = RegistryDepsFactory.Create(ctx, targetName, options.Verbose);
 
         return new DeployDeps(
             new CommandImages(ctx, imageAuth, options.Verbose),
-            new RegistryDesiredArtifactStore(ctx, stateRegistry, stateAuth, targetName, options.Verbose),
-            new RegistryStatusWait(ctx, stateRegistry, stateAuth, targetName, options.Verbose));
+            registries.Desired,
+            registries.Wait);
     }
 
     private sealed class CommandImages(CommandContext ctx, RegistryAuthConfig imageAuth, bool verbose) : IDeployImages
@@ -401,114 +406,5 @@ public static class DeployCommand
                 NixPlatform.ToOciPlatform(system),
                 resolved.Size);
         }
-    }
-
-    private sealed class RegistryDesiredArtifactStore(
-        CommandContext ctx,
-        string stateRegistry,
-        RegistryAuthConfig auth,
-        string targetName,
-        bool verbose) : IDesiredArtifactStore
-    {
-        private readonly CloudTarget _target = ctx.Manifest.Cloud.Targets[targetName];
-
-        public Task<FetchedDesiredArtifact?> TryReadAsync(string reference, CancellationToken cancellationToken)
-        {
-            var key = OperatorSigningKey.Load(DeployCommand.ExpandHome(ctx.Manifest.Cloud.SigningKey!));
-            var trust = TrustSet.FromKeys([new TrustedKey { KeyId = key.KeyId, PublicKey = key.PublicKey }]);
-            using var client = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
-            var reader = new DesiredArtifactReader(
-                client,
-                DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target),
-                trust,
-                DeployRepositories.Expectation(ctx.Manifest.Name, _target.Target));
-            return reader.TryReadAsync(reference, new GenerationState { HighestGeneration = 0 }, cancellationToken);
-        }
-
-        public async Task<string> PushAsync(
-            long generation,
-            byte[] payload,
-            byte[] signature,
-            byte[] manifestBytes,
-            CancellationToken cancellationToken)
-        {
-            var repository = DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target);
-            using var client = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
-            await client.PushBlobAsync(repository, payload, cancellationToken);
-            await client.PushBlobAsync(repository, signature, cancellationToken);
-            await client.PushBlobAsync(repository, "{}"u8.ToArray(), cancellationToken);
-            var result = await client.PushManifestAsync(
-                repository, $"g{generation}", manifestBytes, DesiredArtifactManifest.ManifestMediaType, cancellationToken);
-            await client.PushManifestAsync(
-                repository, "desired", manifestBytes, DesiredArtifactManifest.ManifestMediaType, cancellationToken);
-            return result.Digest;
-        }
-
-        public async Task<string?> RecheckAsync(string expectedDigest, CancellationToken cancellationToken)
-        {
-            using var client = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
-            try
-            {
-                var raw = await client.FetchRawManifestAsync(
-                    DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target), "desired", cancellationToken);
-                return raw.Digest;
-            }
-            catch (RegistryException e) when (e.StatusCode == 404)
-            {
-                return null;
-            }
-        }
-
-    }
-
-    private sealed class RegistryStatusWait(
-        CommandContext ctx,
-        string stateRegistry,
-        RegistryAuthConfig auth,
-        string targetName,
-        bool verbose) : IStatusWait
-    {
-        public async Task WaitAsync(long generation, TimeSpan timeout, CancellationToken cancellationToken)
-        {
-            var target = ctx.Manifest.Cloud.Targets[targetName];
-
-            IStatusRegistry registry = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
-            var reader = new StatusReader(
-                DeployRepositories.StatusRepositoryPath(ctx.Manifest.Name, target.Target),
-                registry,
-                target.StatusKeys,
-                DeployRepositories.Expectation(ctx.Manifest.Name, target.Target),
-                TimeProvider.System);
-            IStatusChannel channel = new ReaderStatusChannel(reader);
-
-            var outcome = await StatusWaiter.RunAsync(
-                channel,
-                generation,
-                timeout,
-                TimeSpan.FromSeconds(5),
-                (delay, token) => Task.Delay(delay, token),
-                ctx.Reporter,
-                cancellationToken);
-            if (outcome.Reached)
-                return;
-
-            throw new ReconcileException(
-                "status_wait_timeout",
-                $"timed out after {timeout.TotalSeconds:0}s waiting for active generation {generation}"
-                    + (outcome.LastError is null ? "" : $"; last error: {outcome.LastError}"),
-                ReconcileExitCode.Runtime);
-        }
-    }
-
-    private sealed class ReaderStatusChannel(StatusReader reader) : IStatusChannel
-    {
-        public Task<VerifiedStatus?> TryReadLatestAsync(CancellationToken cancellationToken) =>
-            reader.TryReadLatestAsync(cancellationToken);
-
-        public Task<VerifiedStatus> FetchLatestAsync(CancellationToken cancellationToken) =>
-            reader.ReadLatestAsync(cancellationToken);
-
-        public Task<StatusPublishResult> PublishAsync(ReconcileStatusDocument status, CancellationToken cancellationToken) =>
-            throw new NotSupportedException("the deploy wait never publishes status");
     }
 }
