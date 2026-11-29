@@ -50,7 +50,8 @@ internal sealed class RegistryDesiredArtifactStore(
             client,
             DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target),
             trust,
-            DeployRepositories.Expectation(ctx.Manifest.Name, _target.Target));
+            DeployRepositories.Expectation(ctx.Manifest.Name, _target.Target),
+            relaxedTargetIdentity: true);
         return reader.TryReadAsync(reference, new GenerationState { HighestGeneration = 0 }, cancellationToken);
     }
 
@@ -73,13 +74,29 @@ internal sealed class RegistryDesiredArtifactStore(
         return result.Digest;
     }
 
-    public async Task<string?> RecheckAsync(string expectedDigest, CancellationToken cancellationToken)
+    public async Task<string?> RecheckAsync(string expectedDigest, long generation, CancellationToken cancellationToken)
     {
         using var client = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
+        var repository = DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target);
+        var generationDigest = await RawDigestAsync(client, repository, $"g{generation}", cancellationToken);
+        if (!string.Equals(generationDigest, expectedDigest, StringComparison.Ordinal))
+            throw new ReconcileException(
+                "generation_conflict",
+                $"the g{generation} tag resolves to {generationDigest ?? "<absent>"} instead of the published {expectedDigest}; another deploy raced this one",
+                ReconcileExitCode.Verification);
+
+        return await RawDigestAsync(client, repository, "desired", cancellationToken);
+    }
+
+    private static async Task<string?> RawDigestAsync(
+        OciRegistryClient client,
+        string repository,
+        string reference,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            var raw = await client.FetchRawManifestAsync(
-                DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target), "desired", cancellationToken);
+            var raw = await client.FetchRawManifestAsync(repository, reference, cancellationToken);
             return raw.Digest;
         }
         catch (RegistryException e) when (e.StatusCode == 404)
@@ -157,8 +174,13 @@ internal sealed class ReaderStatusChannel(StatusReader reader) : IStatusChannel
     public Task<VerifiedStatus?> TryReadLatestAsync(CancellationToken cancellationToken) =>
         reader.TryReadLatestAsync(cancellationToken);
 
-    public Task<VerifiedStatus> FetchLatestAsync(CancellationToken cancellationToken) =>
-        reader.ReadLatestAsync(cancellationToken);
+    /// <summary>An absent status is transient (the waiter keeps polling); verification failures are terminal.</summary>
+    public async Task<VerifiedStatus> FetchLatestAsync(CancellationToken cancellationToken)
+    {
+        var status = await reader.TryReadLatestAsync(cancellationToken);
+        return status
+            ?? throw new RegistryException("no status has been published yet", statusCode: 404);
+    }
 
     public Task<StatusPublishResult> PublishAsync(ReconcileStatusDocument status, CancellationToken cancellationToken) =>
         throw new NotSupportedException("the deploy wait never publishes status");

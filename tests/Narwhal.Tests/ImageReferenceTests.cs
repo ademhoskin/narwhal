@@ -76,6 +76,8 @@ public class ImageReferenceTests
     [InlineData("shop/api:.1")]
     [InlineData("registry path/shop/api")]
     [InlineData("registry.example.com:999999/shop/api")]
+    [InlineData("Registry.Example.com/shop/api")]
+    [InlineData("registry.EXAMPLE.com/shop/api")]
     [InlineData("docker.io")]
     public void RejectsMalformedReferences(string text)
     {
@@ -100,6 +102,7 @@ public class ImageReferenceTests
     [InlineData("registry.example.com/path")]
     [InlineData("")]
     [InlineData("reg istry")]
+    [InlineData("Registry.Example.com")]
     public void WithRegistryRejectsMalformedRegistries(string registry)
     {
         var reference = ImageReference.Parse("shop/api:v1");

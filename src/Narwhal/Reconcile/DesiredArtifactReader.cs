@@ -19,12 +19,23 @@ public sealed class DesiredArtifactNotFoundException(string reference)
     : Exception($"no desired artifact at {reference}");
 
 /// <summary>Fetches and verifies desired artifacts from the state registry.</summary>
+/// <param name="registry">The registry client.</param>
+/// <param name="repository">The desired-state repository.</param>
+/// <param name="trust">The trust set the artifact must verify against.</param>
+/// <param name="target">The configured target identity.</param>
+/// <param name="time">Clock for trust expiry checks; defaults to the system clock.</param>
+/// <param name="relaxedTargetIdentity">
+/// Accepts the artifact's own target identity, for operator reads of prior artifacts whose
+/// repository is shared with case-different target spellings; the signed project must still
+/// match the configured project. Host-side reads must keep this off.
+/// </param>
 public sealed partial class DesiredArtifactReader(
     IRegistryClient registry,
     string repository,
     TrustSet trust,
     TargetExpectation target,
-    TimeProvider? time = null)
+    TimeProvider? time = null,
+    bool relaxedTargetIdentity = false)
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
@@ -67,17 +78,28 @@ public sealed partial class DesiredArtifactReader(
         var payload = await registry.GetBlobAsync(repository, manifest.Selection.Payload.Digest, cancellationToken);
         var signature = await registry.GetBlobAsync(repository, manifest.Selection.Signature.Digest, cancellationToken);
 
+        var expectation = relaxedTargetIdentity
+            ? TargetValidation.AcceptingPayloadIdentity(payload, target)
+            : target;
         var verified = DesiredArtifactVerifier.Verify(
             payload,
             signature,
             new ArtifactVerificationContext
             {
                 TrustSet = trust,
-                Target = target,
+                Target = expectation,
                 Now = _time.GetUtcNow(),
                 Generation = generation,
                 Layers = manifest.Layers,
             });
+
+        if (relaxedTargetIdentity &&
+            !string.Equals(verified.Document.Project, target.Project, StringComparison.Ordinal))
+        {
+            throw new CloudArtifactException(
+                CloudArtifactErrorCodes.ProjectMismatch,
+                "artifact project does not match the configured project");
+        }
 
         return new FetchedDesiredArtifact(verified, manifest.Digest, payload, signature);
     }

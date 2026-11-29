@@ -20,7 +20,7 @@ public class DeployCommandTests
     private static string DigestFor(string name) =>
         "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(name)));
 
-    private sealed class FakeImages : IDeployImages
+    private class FakeImages : IDeployImages
     {
         public bool EnsureCalled;
         public bool EnsureRebuild;
@@ -33,7 +33,7 @@ public class DeployCommandTests
             return Task.CompletedTask;
         }
 
-        public Task<ResolvedImage> PushAsync(ServiceSpec service, string destination, string system, CancellationToken cancellationToken)
+        public virtual Task<ResolvedImage> PushAsync(ServiceSpec service, string destination, string system, CancellationToken cancellationToken)
         {
             Pushed.Add((service.Name, destination, system));
             return Task.FromResult(new ResolvedImage(
@@ -48,12 +48,15 @@ public class DeployCommandTests
     private sealed class FakeStore : IDesiredArtifactStore
     {
         public FetchedDesiredArtifact? Current;
+        public FetchedDesiredArtifact? GenerationTagArtifact;
         public List<string> PushedTags = [];
         public List<(long Generation, byte[] Payload, byte[] Signature, byte[] Manifest)> Published = [];
         public string? RecheckResult;
+        public string? GenerationTagDigestOverride;
+        public List<long> RecheckedGenerations = [];
 
         public Task<FetchedDesiredArtifact?> TryReadAsync(string reference, CancellationToken cancellationToken) =>
-            Task.FromResult(Current);
+            Task.FromResult(reference == "desired" ? Current : GenerationTagArtifact);
 
         public Task<string> PushAsync(long generation, byte[] payload, byte[] signature, byte[] manifestBytes, CancellationToken cancellationToken)
         {
@@ -63,8 +66,17 @@ public class DeployCommandTests
             return Task.FromResult(CloudEncoding.Sha256Digest(manifestBytes));
         }
 
-        public Task<string?> RecheckAsync(string expectedDigest, CancellationToken cancellationToken) =>
-            Task.FromResult<string?>(RecheckResult ?? expectedDigest);
+        public Task<string?> RecheckAsync(string expectedDigest, long generation, CancellationToken cancellationToken)
+        {
+            RecheckedGenerations.Add(generation);
+            if (GenerationTagDigestOverride is not null &&
+                !string.Equals(GenerationTagDigestOverride, expectedDigest, StringComparison.Ordinal))
+                throw new ReconcileException(
+                    "generation_conflict",
+                    $"the g{generation} tag resolves to {GenerationTagDigestOverride} instead of the published {expectedDigest}",
+                    ReconcileExitCode.Verification);
+            return Task.FromResult<string?>(RecheckResult ?? expectedDigest);
+        }
     }
 
     private sealed class FakeStatusWait : IStatusWait
@@ -87,6 +99,41 @@ public class DeployCommandTests
                 "status_wait_timeout",
                 $"timed out waiting for generation {generation}",
                 ReconcileExitCode.Runtime);
+    }
+
+    private sealed class UnverifiableStatusWait(CloudArtifactException error) : IStatusWait
+    {
+        public Task WaitAsync(long generation, TimeSpan timeout, CancellationToken cancellationToken) => throw error;
+    }
+
+    private sealed class FixedDigestImages(string digest) : FakeImages
+    {
+        public override Task<ResolvedImage> PushAsync(
+            ServiceSpec service, string destination, string system, CancellationToken cancellationToken)
+        {
+            Pushed.Add((service.Name, destination, system));
+            return Task.FromResult(new ResolvedImage(
+                service.Name,
+                ImageReference.Parse(destination).FullRepository,
+                digest,
+                "linux/amd64",
+                2048));
+        }
+    }
+
+    private sealed class InvalidRepositoryImages : FakeImages
+    {
+        public override Task<ResolvedImage> PushAsync(
+            ServiceSpec service, string destination, string system, CancellationToken cancellationToken)
+        {
+            Pushed.Add((service.Name, destination, system));
+            return Task.FromResult(new ResolvedImage(
+                service.Name,
+                "docker.io/Shop/Api",
+                DigestFor(service.Name),
+                "linux/amd64",
+                2048));
+        }
     }
 
     private static Manifest Load(string text, string signingKeyPath)
@@ -475,6 +522,184 @@ public class DeployCommandTests
 
         Assert.Contains("prebuilt", error.Message, StringComparison.Ordinal);
         Assert.Contains("sidecar", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GivenAnUnverifiableStatusWhenDeployWaitsThenItFailsWithExitFive()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(
+                Request(manifest),
+                new FakeImages(),
+                store,
+                new UnverifiableStatusWait(new CloudArtifactException(CloudArtifactErrorCodes.SignatureInvalid, "no status signature verified"))));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("status_verification_failed", error.Code);
+        Assert.Single(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAConflictingGenerationTagWhenDeployRunsThenNothingIsPublished()
+    {
+        var (manifest, key) = LoadDeployableManifest(ProdTarget);
+        var store = new FakeStore { GenerationTagArtifact = CurrentArtifact(manifest, key, 42) };
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(Request(manifest, generation: 42), new FakeImages(), store, new FakeStatusWait()));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("generation_conflict", error.Code);
+        Assert.Empty(store.Published);
+        Assert.Empty(store.PushedTags);
+    }
+
+    [Fact]
+    public async Task GivenAGenerationTagMismatchAfterPublishWhenDeployRunsThenItFailsWithExitFive()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var store = new FakeStore { GenerationTagDigestOverride = "sha256:" + new string('c', 64) };
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(Request(manifest), new FakeImages(), store, new FakeStatusWait()));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("generation_conflict", error.Code);
+        Assert.Single(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenADottedRegionWhenDeployRunsThenItFailsWithAUsageErrorBeforeAnyWork()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget.Replace("us-east-1", "us.east.1"));
+        var images = new FakeImages();
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(manifest), images, store, new FakeStatusWait()));
+
+        Assert.Contains("[cloud]", error.Message, StringComparison.Ordinal);
+        Assert.Contains("target id", error.Message, StringComparison.Ordinal);
+        Assert.False(images.EnsureCalled);
+        Assert.Empty(images.Pushed);
+        Assert.Empty(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAnUnderscorePrefixedProjectNameWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var web = new Manifest
+        {
+            Name = "_web",
+            Directory = manifest.Directory,
+            Path = manifest.Path,
+            Flake = manifest.Flake,
+            Build = manifest.Build,
+            Deploy = manifest.Deploy,
+            Cloud = manifest.Cloud,
+            Services = manifest.Services,
+            RawText = manifest.RawText,
+        };
+        var images = new FakeImages();
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(web), images, store, new FakeStatusWait()));
+
+        Assert.Contains("[cloud]", error.Message, StringComparison.Ordinal);
+        Assert.Contains("_web", error.Message, StringComparison.Ordinal);
+        Assert.Empty(images.Pushed);
+        Assert.Empty(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAnUppercaseResolvedRepositoryWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(manifest), new InvalidRepositoryImages(), store, new FakeStatusWait()));
+
+        Assert.Contains("invalid repository", error.Message, StringComparison.Ordinal);
+        Assert.Empty(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAMalformedServiceImageWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var withBadImage = Load($$"""
+            name = "acme"
+
+            [build]
+            systems = ["x86_64-linux", "aarch64-linux"]
+
+            [[service]]
+            name = "api"
+            image = "Shop/api"
+
+            [cloud]
+            image_registry = "registry.example.com"
+            signing_key = "__KEY__"
+            default_target = "prod"
+
+            {{ProdTarget}}
+            """, manifest.Cloud.SigningKey!);
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(withBadImage), new FakeImages(), new FakeStore(), new FakeStatusWait()));
+
+        Assert.Contains("image reference", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GivenADuplicateDigestAcrossRepositoriesWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(manifest), new FixedDigestImages(DigestFor("api")), store, new FakeStatusWait()));
+
+        Assert.Contains("multiple repositories", error.Message, StringComparison.Ordinal);
+        Assert.Empty(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAnUpperRegistryInImageRegistryWhenDeployRunsThenItFailsWithAUsageError()
+    {
+        var (manifest, _) = LoadDeployableManifest(ProdTarget);
+        var uppercaseRegistry = $$"""
+            name = "acme"
+
+            [build]
+            systems = ["x86_64-linux", "aarch64-linux"]
+
+            [[service]]
+            name = "api"
+
+            [cloud]
+            image_registry = "Registry.Example.com"
+            signing_key = "__KEY__"
+            default_target = "prod"
+
+            {{ProdTarget}}
+            """;
+        var upper = Load(uppercaseRegistry, manifest.Cloud.SigningKey!);
+        var images = new FakeImages();
+        var store = new FakeStore();
+
+        var error = await Assert.ThrowsAsync<UsageException>(
+            () => RunAsync(Request(upper), images, store, new FakeStatusWait()));
+
+        Assert.Contains("must be lowercase", error.Message, StringComparison.Ordinal);
+        Assert.Empty(images.Pushed);
+        Assert.Empty(store.Published);
     }
 }
 

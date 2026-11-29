@@ -23,13 +23,14 @@ public class DesiredArtifactReaderTests
 
     private static GenerationState State() => new() { HighestGeneration = 41 };
 
-    private static DesiredArtifactReader Reader(IRegistryClient registry) =>
+    private static DesiredArtifactReader Reader(IRegistryClient registry, bool relaxedTargetIdentity = false) =>
         new(
             registry,
             Repository,
             CloudArtifactTestData.Trust(CloudArtifactTestData.Seed1),
             CloudArtifactTestData.Target(),
-            new FakeTimeProvider(CloudArtifactTestData.Now));
+            new FakeTimeProvider(CloudArtifactTestData.Now),
+            relaxedTargetIdentity: relaxedTargetIdentity);
 
     [Fact]
     public async Task ReadsAndVerifiesASignedArtifact()
@@ -124,6 +125,49 @@ public class DesiredArtifactReaderTests
             () => Reader(registry).ReadAsync("latest", State(), CancellationToken.None));
         await Assert.ThrowsAsync<CloudArtifactException>(
             () => Reader(registry).ReadAsync("g0", State(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RelaxedModeReadsAnArtifactWithACaseDifferentRegion()
+    {
+        var payload = CloudArtifactTestData.Canonicalize(
+            CloudArtifactTestData.PayloadJson(region: "US-EAST-1"));
+        var signature = CloudArtifactTestData.Envelope(payload);
+        var registry = new FakeDesiredRegistry(BuildManifest(payload, signature), payload, signature);
+
+        var fetched = await Reader(registry, relaxedTargetIdentity: true)
+            .ReadAsync("g42", State(), CancellationToken.None);
+
+        Assert.Equal("US-EAST-1", fetched.Verified.Document.Target.Region);
+        Assert.Equal("shop", fetched.Verified.Document.Project);
+    }
+
+    [Fact]
+    public async Task StrictModeRejectsAnArtifactWithACaseDifferentRegion()
+    {
+        var payload = CloudArtifactTestData.Canonicalize(
+            CloudArtifactTestData.PayloadJson(region: "US-EAST-1"));
+        var signature = CloudArtifactTestData.Envelope(payload);
+        var registry = new FakeDesiredRegistry(BuildManifest(payload, signature), payload, signature);
+
+        var error = await Assert.ThrowsAsync<CloudArtifactException>(
+            () => Reader(registry).ReadAsync("g42", State(), CancellationToken.None));
+
+        Assert.Equal(CloudArtifactErrorCodes.TargetMismatch, error.Code);
+    }
+
+    [Fact]
+    public async Task RelaxedModeStillRejectsAWrongProject()
+    {
+        var payload = CloudArtifactTestData.Canonicalize(
+            CloudArtifactTestData.PayloadJson(project: "other"));
+        var signature = CloudArtifactTestData.Envelope(payload);
+        var registry = new FakeDesiredRegistry(BuildManifest(payload, signature), payload, signature);
+
+        var error = await Assert.ThrowsAsync<CloudArtifactException>(
+            () => Reader(registry, relaxedTargetIdentity: true).ReadAsync("g42", State(), CancellationToken.None));
+
+        Assert.Equal(CloudArtifactErrorCodes.ProjectMismatch, error.Code);
     }
 
     private static byte[] BuildManifest(byte[] payload, byte[] signature) =>

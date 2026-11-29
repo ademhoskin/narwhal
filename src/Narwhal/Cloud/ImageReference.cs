@@ -93,6 +93,9 @@ public sealed partial record ImageReference(string Registry, string Repository, 
     {
         if (!RegistryPattern().IsMatch(registry))
             throw Invalid($"image reference registry must be a hostname with optional port: '{source}'");
+        if (!string.Equals(registry, registry.ToLowerInvariant(), StringComparison.Ordinal))
+            throw Invalid(
+                $"image reference registry must be lowercase (registries are lowercase in the signed artifact): '{source}'");
         return registry;
     }
 

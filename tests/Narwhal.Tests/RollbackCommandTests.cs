@@ -29,6 +29,7 @@ public class RollbackCommandTests
         public List<string> PushedTags = [];
         public List<(long Generation, byte[] Payload, byte[] Signature, byte[] Manifest)> Published = [];
         public string? RecheckResult;
+        public string? GenerationTagDigestOverride;
 
         public Task<FetchedDesiredArtifact?> TryReadAsync(string reference, CancellationToken cancellationToken) =>
             Task.FromResult(Artifacts.GetValueOrDefault(reference));
@@ -41,8 +42,16 @@ public class RollbackCommandTests
             return Task.FromResult(CloudEncoding.Sha256Digest(manifestBytes));
         }
 
-        public Task<string?> RecheckAsync(string expectedDigest, CancellationToken cancellationToken) =>
-            Task.FromResult<string?>(RecheckResult ?? expectedDigest);
+        public Task<string?> RecheckAsync(string expectedDigest, long generation, CancellationToken cancellationToken)
+        {
+            if (GenerationTagDigestOverride is not null &&
+                !string.Equals(GenerationTagDigestOverride, expectedDigest, StringComparison.Ordinal))
+                throw new ReconcileException(
+                    "generation_conflict",
+                    $"the g{generation} tag resolves to {GenerationTagDigestOverride} instead of the published {expectedDigest}",
+                    ReconcileExitCode.Verification);
+            return Task.FromResult<string?>(RecheckResult ?? expectedDigest);
+        }
     }
 
     private sealed class FakeStatus : IStatusRead
@@ -76,6 +85,11 @@ public class RollbackCommandTests
                 "status_wait_timeout",
                 $"timed out waiting for generation {generation}",
                 ReconcileExitCode.Runtime);
+    }
+
+    private sealed class UnverifiableStatusWait(CloudArtifactException error) : IStatusWait
+    {
+        public Task WaitAsync(long generation, TimeSpan timeout, CancellationToken cancellationToken) => throw error;
     }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
@@ -493,6 +507,60 @@ public class RollbackCommandTests
         Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
         Assert.Equal("status_verification_failed", error.Code);
         Assert.Empty(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAnUnverifiableStatusWaitWhenRollbackRunsThenItFailsWithExitFive()
+    {
+        var (manifest, key) = LoadRollbackableManifest();
+        var store = new FakeStore();
+        store.Artifacts["desired"] = Artifact(key, 5);
+        store.Artifacts["g7"] = Artifact(key, 7);
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(
+                Request(manifest),
+                store,
+                new FakeStatus { Latest = Status(7) },
+                new UnverifiableStatusWait(new CloudArtifactException(CloudArtifactErrorCodes.SignatureInvalid, "no status signature verified"))));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("status_verification_failed", error.Code);
+        Assert.Single(store.Published);
+    }
+
+    [Fact]
+    public async Task GivenAConflictingGenerationTagWhenRollbackRunsThenNothingIsPublished()
+    {
+        var (manifest, key) = LoadRollbackableManifest();
+        var store = new FakeStore();
+        store.Artifacts["desired"] = Artifact(key, 5);
+        store.Artifacts["g7"] = Artifact(key, 7);
+        store.Artifacts["g8"] = Artifact(key, 9);
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(Request(manifest), store, new FakeStatus { Latest = Status(7) }, new FakeStatusWait()));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("generation_conflict", error.Code);
+        Assert.Empty(store.Published);
+        Assert.Empty(store.PushedTags);
+    }
+
+    [Fact]
+    public async Task GivenAGenerationTagMismatchAfterPublishWhenRollbackRunsThenItFailsWithExitFive()
+    {
+        var (manifest, key) = LoadRollbackableManifest();
+        var store = new FakeStore { GenerationTagDigestOverride = "sha256:" + new string('c', 64) };
+        store.Artifacts["desired"] = Artifact(key, 5);
+        store.Artifacts["g7"] = Artifact(key, 7);
+
+        var error = await Assert.ThrowsAsync<ReconcileException>(
+            () => RunAsync(Request(manifest), store, new FakeStatus { Latest = Status(7) }, new FakeStatusWait()));
+
+        Assert.Equal(ReconcileExitCode.Verification, error.ExitCode);
+        Assert.Equal("generation_conflict", error.Code);
+        Assert.Single(store.Published);
     }
 
     private static (Manifest Manifest, OperatorSigningKey Key) LoadRollbackableManifestWithoutStatusKeys()

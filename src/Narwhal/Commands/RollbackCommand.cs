@@ -73,6 +73,14 @@ public static class RollbackCommand
 
         var key = LoadKey(request.SigningKeyPath);
         var targetId = DeployRepositories.TargetId(target.Target);
+        try
+        {
+            OperatorInputValidation.ValidateIdentity(manifest.Name, targetId);
+        }
+        catch (CloudArtifactException e)
+        {
+            throw new UsageException(e.Message);
+        }
         var created = time.GetUtcNow();
         var createdText = created.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
@@ -138,6 +146,15 @@ public static class RollbackCommand
             throw new ReconcileException("artifact_verification_failed", e.Message, ReconcileExitCode.Verification);
         }
 
+        try
+        {
+            OperatorInputValidation.ValidatePayloadRoundTrip(payload);
+        }
+        catch (CloudArtifactException e)
+        {
+            throw new UsageException($"the rollback payload is not publishable: {e.Message}");
+        }
+
         if (request.DryRun)
         {
             WriteResult(reporter, request, name, targetId, sourceGeneration, generation, previous, payloadDigest, key.KeyId, published: null);
@@ -156,8 +173,16 @@ public static class RollbackCommand
         string publishedDigest;
         try
         {
+            var manifestDigest = CloudEncoding.Sha256Digest(manifestBytes);
+            var existing = await deps.Desired.TryReadAsync($"g{generation}", cancellationToken);
+            if (existing is not null && !string.Equals(existing.ManifestDigest, manifestDigest, StringComparison.Ordinal))
+                throw new ReconcileException(
+                    "generation_conflict",
+                    $"the g{generation} tag already holds a different artifact ({existing.ManifestDigest}); refusing to overwrite it",
+                    ReconcileExitCode.Verification);
+
             publishedDigest = await deps.Desired.PushAsync(generation, payload, signature, manifestBytes, cancellationToken);
-            var reread = await deps.Desired.RecheckAsync(publishedDigest, cancellationToken);
+            var reread = await deps.Desired.RecheckAsync(publishedDigest, generation, cancellationToken);
             if (reread is null || !string.Equals(reread, publishedDigest, StringComparison.Ordinal))
                 throw new ReconcileException(
                     "generation_conflict",
@@ -178,7 +203,14 @@ public static class RollbackCommand
                     ReconcileExitCode.Verification);
 
             var timeout = TimeSpan.FromSeconds(request.WaitSeconds ?? manifest.Deploy.WaitSeconds);
-            await deps.StatusWait.WaitAsync(generation, timeout, cancellationToken);
+            try
+            {
+                await deps.StatusWait.WaitAsync(generation, timeout, cancellationToken);
+            }
+            catch (CloudArtifactException e)
+            {
+                throw new ReconcileException("status_verification_failed", e.Message, ReconcileExitCode.Verification);
+            }
         }
 
         WriteResult(reporter, request, name, targetId, sourceGeneration, generation, previous, payloadDigest, key.KeyId, publishedDigest);

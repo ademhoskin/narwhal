@@ -26,8 +26,9 @@ public interface IDesiredArtifactStore
     /// <summary>Publishes the payload, signature and manifest at <c>g&lt;generation&gt;</c> and then at <c>desired</c>; returns the manifest digest.</summary>
     Task<string> PushAsync(long generation, byte[] payload, byte[] signature, byte[] manifestBytes, CancellationToken cancellationToken);
 
-    /// <summary>Re-reads the raw <c>desired</c> tag; returns its current digest, or null when it is absent.</summary>
-    Task<string?> RecheckAsync(string expectedDigest, CancellationToken cancellationToken);
+    /// <summary>Re-reads the raw <c>desired</c> and <c>g&lt;generation&gt;</c> tags, requiring the generation tag to match; returns the desired tag's current digest, or null when it is absent.</summary>
+    /// <exception cref="ReconcileException">The generation tag digest differs from <paramref name="expectedDigest"/>.</exception>
+    Task<string?> RecheckAsync(string expectedDigest, long generation, CancellationToken cancellationToken);
 }
 
 /// <summary>Waits for the target's signed status to reach a generation; a timeout is a runtime (exit 3) failure.</summary>
@@ -120,6 +121,14 @@ public static class DeployCommand
 
         var key = LoadKey(request.SigningKeyPath);
         var targetId = DeployRepositories.TargetId(target.Target);
+        try
+        {
+            OperatorInputValidation.ValidateIdentity(manifest.Name, targetId);
+        }
+        catch (CloudArtifactException e)
+        {
+            throw new UsageException(e.Message);
+        }
         var created = time.GetUtcNow();
 
         List<string> warnings;
@@ -142,11 +151,19 @@ public static class DeployCommand
                 await deps.Images.EnsureAsync(system, buildable, request.Rebuild, cancellationToken);
 
             var resolvedImages = new List<ResolvedImage>();
-            foreach (var service in buildable)
+            try
             {
-                var parsed = ImageReference.Parse(service.Reference(manifest));
-                var destination = parsed.WithRegistry(cloud.ImageRegistry);
-                resolvedImages.Add(await deps.Images.PushAsync(service, destination.FullRepository + ":" + parsed.Tag, system, cancellationToken));
+                foreach (var service in buildable)
+                {
+                    var parsed = ImageReference.Parse(service.Reference(manifest));
+                    var destination = parsed.WithRegistry(cloud.ImageRegistry);
+                    resolvedImages.Add(await deps.Images.PushAsync(
+                        service, destination.FullRepository + ":" + parsed.Tag, system, cancellationToken));
+                }
+            }
+            catch (CloudArtifactException e)
+            {
+                throw new UsageException(e.Message);
             }
             images = resolvedImages;
 
@@ -166,23 +183,30 @@ public static class DeployCommand
                 generation = currentGeneration + 1;
             }
 
-            payload = DesiredPayloadBuilder.BuildCanonicalBytes(new DesiredPayload(
-                manifest.Name,
-                generation,
-                created,
-                current is null
-                    ? null
-                    : new PreviousArtifact
-                    {
-                        Generation = currentGeneration,
-                        Digest = current.Verified.PayloadDigest,
-                        ManifestDigest = current.ManifestDigest,
-                    },
-                target.Target,
-                Trust: null,
-                Images: images,
-                Manifest: manifest,
-                Agent: null));
+            try
+            {
+                payload = DesiredPayloadBuilder.BuildCanonicalBytes(new DesiredPayload(
+                    manifest.Name,
+                    generation,
+                    created,
+                    current is null
+                        ? null
+                        : new PreviousArtifact
+                        {
+                            Generation = currentGeneration,
+                            Digest = current.Verified.PayloadDigest,
+                            ManifestDigest = current.ManifestDigest,
+                        },
+                    target.Target,
+                    Trust: null,
+                    Images: images,
+                    Manifest: manifest,
+                    Agent: null));
+            }
+            catch (CloudArtifactException e)
+            {
+                throw new UsageException(e.Message);
+            }
             payloadDigest = CloudEncoding.Sha256Digest(payload);
             warnings = IngressWarnings(manifest, name, target);
         }
@@ -192,6 +216,15 @@ public static class DeployCommand
         }
 
         reporter.Detail("boot-pinned trust is unchanged: the payload trust array is omitted in v1");
+
+        try
+        {
+            OperatorInputValidation.ValidatePayloadRoundTrip(payload);
+        }
+        catch (CloudArtifactException e)
+        {
+            throw new UsageException($"the deploy payload is not publishable: {e.Message}");
+        }
 
         if (request.DryRun)
         {
@@ -211,8 +244,16 @@ public static class DeployCommand
         string published;
         try
         {
+            var manifestDigest = CloudEncoding.Sha256Digest(manifestBytes);
+            var existing = await deps.Desired.TryReadAsync($"g{generation}", cancellationToken);
+            if (existing is not null && !string.Equals(existing.ManifestDigest, manifestDigest, StringComparison.Ordinal))
+                throw new ReconcileException(
+                    "generation_conflict",
+                    $"the g{generation} tag already holds a different artifact ({existing.ManifestDigest}); refusing to overwrite it",
+                    ReconcileExitCode.Verification);
+
             published = await deps.Desired.PushAsync(generation, payload, signature, manifestBytes, cancellationToken);
-            var reread = await deps.Desired.RecheckAsync(published, cancellationToken);
+            var reread = await deps.Desired.RecheckAsync(published, generation, cancellationToken);
             if (reread is null || !string.Equals(reread, published, StringComparison.Ordinal))
                 throw new ReconcileException(
                     "generation_conflict",
@@ -233,7 +274,14 @@ public static class DeployCommand
                     ReconcileExitCode.Verification);
 
             var timeout = TimeSpan.FromSeconds(request.WaitSeconds ?? manifest.Deploy.WaitSeconds);
-            await deps.StatusWait.WaitAsync(generation, timeout, cancellationToken);
+            try
+            {
+                await deps.StatusWait.WaitAsync(generation, timeout, cancellationToken);
+            }
+            catch (CloudArtifactException e)
+            {
+                throw new ReconcileException("status_verification_failed", e.Message, ReconcileExitCode.Verification);
+            }
         }
 
         await WriteResultAsync(reporter, request, name, targetId, generation, payloadDigest, key.KeyId, images, warnings, published);

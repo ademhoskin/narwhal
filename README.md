@@ -312,7 +312,7 @@ Global options: `--file <path>`, `--lock <path>`, `-C/--dir <path>`, `--json`,
 `-v/--verbose`, `--no-color`, `-h/--help`.
 
 Exit codes: `0` success, `1` usage/manifest, `2` build failure, `3` container/tool
-failure, `4` reproducibility mismatch, `130` interrupted.
+failure, `4` reproducibility mismatch, `5` verification failure, `130` interrupted.
 
 ## Cloud deploy
 

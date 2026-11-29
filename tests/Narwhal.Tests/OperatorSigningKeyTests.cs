@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Narwhal.Cloud;
 using Xunit;
@@ -6,6 +7,10 @@ namespace Narwhal.Tests;
 
 public class OperatorSigningKeyTests
 {
+    [DllImport("libc", SetLastError = true)]
+    private static extern int umask(int mask);
+
+    private static int Umask(int mask) => OperatingSystem.IsWindows() ? mask : umask(mask);
     private static string TempPath(string fileName)
     {
         var directory = Path.Combine(Path.GetTempPath(), "narwhal-operator-key", Guid.NewGuid().ToString("n"));
@@ -87,6 +92,35 @@ public class OperatorSigningKeyTests
             Assert.Equal(
                 UnixFileMode.UserRead | UnixFileMode.UserWrite,
                 File.GetUnixFileMode(path));
+        }
+        finally
+        {
+            Cleanup(path);
+        }
+    }
+
+    [Fact]
+    public void SavedKeyFileIsMode0600UnderAPermissiveUmaskOnUnix()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var path = TempPath("operator-key.pem");
+        try
+        {
+            var previous = Umask(0);
+            try
+            {
+                OperatorSigningKey.Generate().Save(path);
+
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    File.GetUnixFileMode(path));
+            }
+            finally
+            {
+                Umask(previous);
+            }
         }
         finally
         {
