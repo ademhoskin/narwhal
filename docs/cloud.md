@@ -1,7 +1,7 @@
 # Narwhal cloud deployment design
 
-Status: operator deploy, keys, targets, and status implemented; rollback in
-progress; provider firewall reconciliation deferred to OpenTofu
+Status: operator deploy, keys, targets, status, and rollback implemented;
+provider firewall reconciliation deferred to OpenTofu
 Scope: AWS, DigitalOcean, Google Cloud (GCP)
 Date: 2026-11-24
 Revision: post-review remediation
@@ -41,13 +41,12 @@ Where the code exists, it lives here:
   wait, and boot-pin validation.
 - Section 4, provider provisioning, is implemented in `deploy/opentofu`.
 - Section 6, the CLI surface, is implemented in `src/Narwhal/Cli/CommandLine.cs`
-  and `src/Narwhal/Commands/{DeployCommand,KeysCommand,TargetsCommand}.cs`, with
+  and `src/Narwhal/Commands/{DeployCommand,KeysCommand,TargetsCommand,RollbackCommand}.cs`, with
   `narwhal status` in `src/Narwhal/Reconcile/StatusCommand.cs`.
 
-Not implemented yet: the `rollback` command (work in progress, do not assume it
-exists), provider firewall reconciliation from the operator side (OpenTofu owns
-ingress at apply time; `deploy` only warns on port and ingress mismatches), and
-remote log tailing via `logs --target`. Where this document and the code
+Not implemented yet: provider firewall reconciliation from the operator side
+(OpenTofu owns ingress at apply time; `deploy` and `rollback` only warn on port
+and ingress mismatches), and remote log tailing via `logs --target`. Where this document and the code
 disagree, the code is the state of the world.
 
 ---

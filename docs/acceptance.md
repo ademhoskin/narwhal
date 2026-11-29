@@ -128,6 +128,29 @@ or directly: `nix develop -c bash tests/e2e/local-registry-push.sh`.
 | --wait bounds | Given `--wait -1` or `--wait 99999`; When up; Then exit 1 before touching podman | GAP |
 | JSON result | Given `up --json`; When up; Then the trailing `ps` JSON shape is emitted | GAP |
 
+## rollback
+
+| Scenario | Given / When / Then | Test |
+| --- | --- | --- |
+| default active source | Given desired generation 5 and signed status active generation 7; When rollback runs; Then g7 is republished as generation 8 with `previous` naming g7's payload and manifest digests | `RollbackCommandTests.cs::GivenDesiredGenerationFiveAndActiveGenerationSevenWhenRollbackRunsThenItRepublishesG7AsGeneration8` |
+| explicit source | Given desired generation 5 and `--to-generation 3`; When rollback runs; Then g3 is republished as generation 6 with `previous` naming g3 | `RollbackCommandTests.cs::GivenToGenerationThreeWhenRollbackRunsThenTheSourceIsG3` |
+| no active generation | Given no signed status and no `--to-generation`; When rollback runs; Then exit 5 `no_active_generation` and nothing is published | `RollbackCommandTests.cs::GivenNoActiveGenerationAndNoToGenerationWhenRollbackRunsThenItFailsWithExitFive` |
+| missing source generation | Given status names active generation 7 but `g7` is absent from the registry; When rollback runs; Then exit 5 `source_generation_missing` naming `g7` | `RollbackCommandTests.cs::GivenAStatusActiveGenerationWithoutItsTagWhenRollbackRunsThenItFailsWithExitFive` |
+| generation is max+1 | Given desired generation 9 above status active 4; When rollback runs; Then generation 10 is published from g4 | `RollbackCommandTests.cs::GivenTheDesiredArtifactAboveTheActiveStatusWhenRollbackRunsThenTheNewGenerationIsMaxPlusOne` |
+| previous reference contents | Given a rollback; When it publishes; Then `previous` carries the source generation, payload digest and manifest digest | `RollbackCommandTests.cs::GivenDesiredGenerationFiveAndActiveGenerationSevenWhenRollbackRunsThenItRepublishesG7AsGeneration8`, `GivenARollbackWhenItPublishesThenOnlyGenerationCreatedAndPreviousChange` |
+| payload unchanged | Given a rollback; When it publishes; Then only `generation`, `created` and `previous` differ from the source payload and services, images, trust, deploy and agent are byte-identical | `RollbackCommandTests.cs::GivenARollbackWhenItPublishesThenOnlyGenerationCreatedAndPreviousChange` |
+| publish order | When rollback publishes; Then `g<n>` is pushed before `desired` | `RollbackCommandTests.cs::GivenDesiredGenerationFiveAndActiveGenerationSevenWhenRollbackRunsThenItRepublishesG7AsGeneration8`, `GivenToGenerationThreeWhenRollbackRunsThenTheSourceIsG3` (pushed-tag sequence assertions) |
+| race conflict | Given the re-read `desired` digest differs from the published one; When rollback runs; Then exit 5 `generation_conflict` | `RollbackCommandTests.cs::GivenAPublishRaceWhenRollbackRunsThenItFailsWithExitFive` |
+| wait timeout | Given the target never reports the generation; When rollback waits; Then exit 3 | `RollbackCommandTests.cs::GivenAStatusWaitTimeoutWhenRollbackRunsThenItFailsWithExitThree` |
+| empty status keys | Given a target without `status_keys`; When rollback waits; Then exit 5 naming `status_keys` | `RollbackCommandTests.cs::GivenATargetWithoutStatusKeysWhenRollbackWaitsThenItFailsWithExitFive` |
+| --no-wait | Given `--no-wait`; When rollback runs; Then exit 0 and the status is never awaited | `RollbackCommandTests.cs::GivenNoWaitWhenRollbackRunsThenTheStatusIsNeverAwaited` |
+| dry run | Given `--dry-run`; When rollback runs; Then nothing is published and the JSON result marks `dry_run` with the source and next generation | `RollbackCommandTests.cs::GivenADryRunWhenRollbackRunsThenNothingIsPublished` |
+| unknown target | Given an unknown target name; When rollback runs; Then a usage error names the target and the known targets | `RollbackCommandTests.cs::GivenAnUnknownTargetWhenRollbackRunsThenItFailsWithAUsageError` |
+| unverifiable status | Given status whose signature does not verify; When rollback runs; Then exit 5 `status_verification_failed` and nothing is published | `RollbackCommandTests.cs::GivenAnUnverifiableStatusWhenRollbackRunsThenItFailsWithExitFive` |
+| CLI parse | Given `rollback --target prod --to-generation 3 --no-wait --wait 30 --dry-run`; When parsed; Then every option is captured and the command table carries `--target`, `--to-generation` and `--dry-run` | `CommandLineTests.cs::RollbackParsesItsOptions`, `RollbackIsRegisteredInTheCommandTable` |
+| missing key file | Given a `cloud.signing_key` path that does not exist; When rollback; Then a usage error names the signing key | GAP |
+| exit codes through `App.Main` | Given any rollback failure; When run through the CLI; Then the mapped exit code is returned | GAP (the command-level tests assert `ReconcileExitCode`/`UsageException` only) |
+
 ## keys
 
 | Scenario | Given / When / Then | Test |
@@ -289,6 +312,8 @@ Command-level gaps (no `App.Main` acceptance test):
 11. Exit codes with no end-to-end test: 2 (build failure), 130 (interrupt), 3 for missing tool/container.
 12. JSON shapes not asserted: `build`, `verify`, `up`, `down`, `ps`, error envelope; `version --json` is plain text by design.
 13. Runtime: unknown `runtime` through `App.Main` (exit 1), docker push with a collected archive (exit 3), and reconcile under `runtime = "docker"` (the agent path is podman-only).
-14. Cloud commands through `App.Main`: `deploy`, `keys`, `targets`, and `status` exit-code mapping and manifest/config loading are exercised only at the command and unit level, not end to end.
+14. Cloud commands through `App.Main`: `deploy`, `keys`, `targets`, `status`, and
+    `rollback` exit-code mapping and manifest/config loading are exercised only
+    at the command and unit level, not end to end.
 
 Out of scope this round: fake-harness extraction, cloud host-side and provider-side work beyond the operator commands mapped above.

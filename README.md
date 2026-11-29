@@ -304,6 +304,7 @@ long as each locked image is still loaded locally (podman only).
 | `narwhal verify [svc…] [--system sys]…` | rebuild every service/system and prove it reproduces from the lock |
 | `narwhal version` | print the version |
 | `narwhal deploy [svc…] [--target <name>] [--dry-run] [--generation <n>] [--no-wait]` | cloud path: build and push images, sign and publish the desired artifact (see Cloud deploy) |
+| `narwhal rollback [--target <name>] [--to-generation <n>] [--no-wait] [--wait <seconds>] [--dry-run]` | cloud path: republish a previously verified generation as a new generation (see Cloud deploy) |
 | `narwhal targets [--json]` | list configured cloud targets and their derived registry paths |
 | `narwhal keys generate --out <path> [--force]` or `narwhal keys export-public --key <path>` | generate the Ed25519 desired-state signing key, or print its public form |
 
@@ -358,6 +359,7 @@ time. See `deploy/opentofu/README.md`.
 ```sh
 narwhal keys generate --out ~/.config/narwhal/keys/prod.pem
 narwhal deploy --target prod          # build, push, sign, publish, wait
+narwhal rollback --target prod        # republish the active generation as a new one
 narwhal targets                       # list targets and their registry paths
 narwhal status --target <target_id>   # fetch and verify signed host status
 ```
@@ -374,6 +376,16 @@ the target's signed status to report the generation. `--no-wait` skips the
 wait, and `--wait <seconds>` bounds it (default `deploy.wait_seconds`).
 `--dry-run` builds and pushes the images but stops before signing anything.
 `--build` forces a rebuild, `--no-build` skips building.
+
+`rollback` republishes a previously verified generation as a new, higher
+generation: the `desired` tag never moves backwards, so the host never sees a
+replay. The default source is the active generation named by the target's
+signed status, and `--to-generation <n>` selects an explicit source. Rollback
+does not scan the registry's `g<n>` tags, so only the current desired artifact
+or the signed status names a recoverable generation. Without a signed active
+generation and without `--to-generation`, it fails with exit 5 and asks for
+`--to-generation`. As with deploy, `--no-wait` skips the status wait, `--wait
+<seconds>` bounds it, and `--dry-run` prints the plan without publishing.
 
 `status` reads the host agent config (`--config`, default `/etc/narwhal/agent.toml`),
 verifies the signed status artifact against the target's registered status
