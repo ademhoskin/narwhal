@@ -12,6 +12,7 @@ public sealed class Manifest
     public string Runtime { get; init; } = "podman";
     public BuildOptions Build { get; init; } = new();
     public DeployOptions Deploy { get; init; } = new();
+    public CloudConfig Cloud { get; init; } = new();
     public List<ServiceSpec> Services { get; init; } = [];
     public required string RawText { get; init; }
 

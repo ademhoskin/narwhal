@@ -1,3 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
+using Narwhal.Cloud;
+
 namespace Narwhal.Config;
 
 /// <summary>Turns TOML into a validated <see cref="Manifest"/>, with pointed errors.</summary>
@@ -95,6 +99,8 @@ public static class ManifestLoader
         if (services.Count == 0)
             throw new ManifestException($"{fullPath}: no services defined; add at least one [[service]] table");
 
+        var cloud = read.Table("cloud", t => ReadCloud(new Reader(t, fullPath, "cloud"))) ?? new CloudConfig();
+
         var manifest = new Manifest
         {
             Name = name,
@@ -104,6 +110,7 @@ public static class ManifestLoader
             Runtime = runtime,
             Build = build,
             Deploy = deploy,
+            Cloud = cloud,
             Services = services,
             RawText = text,
         };
@@ -124,6 +131,206 @@ public static class ManifestLoader
             directory = directory.Parent;
         }
         return null;
+    }
+
+    private static CloudConfig ReadCloud(Reader read)
+    {
+        var targets = new Dictionary<string, CloudTarget>(StringComparer.Ordinal);
+        if (read.Get("targets") is { } targetsValue)
+        {
+            if (targetsValue is not TomlTable targetsTable)
+                throw new ManifestException($"{read.FilePath}: 'cloud.targets' must be a table, found {targetsValue.Kind}");
+
+            foreach (var (name, value) in targetsTable.Entries)
+            {
+                if (name.Length == 0)
+                    throw new ManifestException($"{read.FilePath}: cloud target names must not be empty");
+                if (value is not TomlTable targetTable)
+                    throw new ManifestException($"{read.FilePath}: 'cloud.targets.{name}' must be a table, found {value.Kind}");
+                targets[name] = ReadCloudTarget(new Reader(targetTable, read.FilePath, $"cloud.targets.{name}"));
+            }
+        }
+
+        var signingKey = read.OptionalString("signing_key");
+        if (signingKey is { Length: 0 })
+            throw new ManifestException($"{read.FilePath}: 'cloud.signing_key' must not be empty");
+
+        var defaultTarget = read.OptionalString("default_target");
+        if (defaultTarget is not null && targets.Count > 0 && !targets.ContainsKey(defaultTarget))
+            throw new ManifestException(
+                $"{read.FilePath}: 'cloud.default_target' names unknown target '{defaultTarget}'");
+
+        read.RejectUnknown("image_registry", "state_registry", "signing_key", "default_target", "targets");
+
+        return new CloudConfig
+        {
+            ImageRegistry = read.OptionalString("image_registry"),
+            StateRegistry = read.OptionalString("state_registry"),
+            SigningKey = signingKey,
+            DefaultTarget = defaultTarget,
+            Targets = targets,
+        };
+    }
+
+    private static CloudTarget ReadCloudTarget(Reader read)
+    {
+        var provider = read.RequiredString("provider");
+        if (provider is not ("aws" or "digitalocean" or "gcp"))
+            throw new ManifestException(
+                $"{read.FilePath}: '{read.Location}.provider' must be one of aws, digitalocean, gcp; found \"{provider}\"");
+
+        var region = read.RequiredString("region");
+        if (region.Length == 0)
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.region' must not be empty");
+
+        var arch = read.RequiredString("arch");
+        if (arch is not ("amd64" or "arm64"))
+            throw new ManifestException(
+                $"{read.FilePath}: '{read.Location}.arch' must be \"amd64\" or \"arm64\", found \"{arch}\"");
+
+        var selector = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (read.Get("selector") is { } selectorValue)
+        {
+            if (selectorValue is not TomlTable selectorTable)
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.selector' must be a table of strings, found {selectorValue.Kind}");
+            foreach (var (key, value) in selectorTable.Entries)
+            {
+                if (key.Length == 0)
+                    throw new ManifestException($"{read.FilePath}: '{read.Location}.selector' keys must not be empty");
+                if (value is not TomlString text)
+                    throw new ManifestException(
+                        $"{read.FilePath}: '{read.Location}.selector.{key}' must be a string, found {value.Kind}");
+                selector[key] = text.Value;
+            }
+        }
+
+        if (selector.Count == 0)
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.selector' is required and must not be empty");
+
+        var ingress = new List<IngressRule>();
+        var seenIngress = new HashSet<string>(StringComparer.Ordinal);
+        if (read.Get("ingress") is { } ingressValue)
+        {
+            if (ingressValue is not TomlArray array)
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.ingress' must be an array of tables, found {ingressValue.Kind}");
+
+            for (var i = 0; i < array.Items.Count; i++)
+            {
+                if (array.Items[i] is not TomlTable ruleTable)
+                    throw new ManifestException(
+                        $"{read.FilePath}: '{read.Location}.ingress[{i}]' must be a table, found {array.Items[i].Kind}");
+                ingress.Add(ReadIngressRule(
+                    new Reader(ruleTable, read.FilePath, $"{read.Location}.ingress[{i}]"), seenIngress));
+            }
+        }
+
+        var publicAddress = read.OptionalString("public_address");
+        if (publicAddress is { Length: 0 })
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.public_address' must not be empty");
+
+        var firewallId = read.OptionalString("firewall_id");
+        if (firewallId is { Length: 0 })
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.firewall_id' must not be empty");
+
+        read.RejectUnknown(
+            "provider", "region", "arch", "selector", "ingress", "public_address", "firewall_id", "status_keys");
+
+        return new CloudTarget
+        {
+            Target = new TargetSpec
+            {
+                Provider = provider,
+                Region = region,
+                Arch = arch,
+                Selector = selector,
+                Ingress = ingress,
+            },
+            PublicAddress = publicAddress,
+            FirewallId = firewallId,
+            StatusKeys = ReadStatusKeys(read),
+        };
+    }
+
+    private static IngressRule ReadIngressRule(Reader read, HashSet<string> seen)
+    {
+        var protocol = read.RequiredString("protocol");
+        if (protocol is not ("tcp" or "udp"))
+            throw new ManifestException(
+                $"{read.FilePath}: '{read.Location}.protocol' must be \"tcp\" or \"udp\", found \"{protocol}\"");
+
+        if (read.OptionalInteger("port") is not { } portValue)
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.port' is required");
+        if (portValue is < 1 or > 65535)
+            throw new ManifestException(
+                $"{read.FilePath}: '{read.Location}.port' must be between 1 and 65535, found {portValue}");
+
+        var source = read.StringArray("source");
+        if (source.Count == 0)
+            throw new ManifestException($"{read.FilePath}: '{read.Location}.source' is required and must not be empty");
+
+        foreach (var cidr in source)
+        {
+            if (!IsValidCidr(cidr))
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.source' entry '{cidr}' is not a valid IPv4 or IPv6 CIDR");
+            if (!seen.Add($"{protocol}/{portValue}/{cidr}"))
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}' repeats ingress {protocol} port {portValue} from {cidr}");
+        }
+
+        read.RejectUnknown("protocol", "port", "source");
+
+        return new IngressRule { Protocol = protocol, Port = (int)portValue, Source = source };
+    }
+
+    private static bool IsValidCidr(string value)
+    {
+        var slash = value.IndexOf('/');
+        if (slash <= 0 || slash == value.Length - 1)
+            return false;
+
+        if (!IPAddress.TryParse(value[..slash], out var address))
+            return false;
+
+        if (!int.TryParse(value[(slash + 1)..], out var prefix))
+            return false;
+
+        var maxPrefix = address.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+        return prefix >= 0 && prefix <= maxPrefix;
+    }
+
+    private static StatusKeySet ReadStatusKeys(Reader read)
+    {
+        var keys = new Dictionary<string, TrustedKey>(StringComparer.Ordinal);
+        if (read.Get("status_keys") is not { } value)
+            return StatusKeySet.FromKeys([]);
+
+        if (value is not TomlTable table)
+            throw new ManifestException(
+                $"{read.FilePath}: '{read.Location}.status_keys' must be a table, found {value.Kind}");
+
+        foreach (var (keyId, entry) in table.Entries)
+        {
+            if (!CloudPatterns.KeyId().IsMatch(keyId))
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.status_keys.{keyId}' must be a 16-character lowercase hex key ID");
+            if (entry is not TomlString text)
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.status_keys.{keyId}' must be a base64 public key string, found {entry.Kind}");
+
+            if (!CloudEncoding.TryDecodeBase64(text.Value, out var publicKey) || publicKey.Length != 32)
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.status_keys.{keyId}' must be canonical base64 for a 32-byte key");
+            if (!string.Equals(KeyId.Derive(publicKey), keyId, StringComparison.Ordinal))
+                throw new ManifestException(
+                    $"{read.FilePath}: '{read.Location}.status_keys.{keyId}' key ID does not match the public key");
+
+            keys[keyId] = new TrustedKey { KeyId = keyId, PublicKey = publicKey };
+        }
+
+        return StatusKeySet.FromKeys(keys.Values);
     }
 
     private static ServiceSpec ReadService(TomlTable table, Reader read)
