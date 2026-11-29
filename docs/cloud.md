@@ -1,6 +1,7 @@
 # Narwhal cloud deployment design
 
-Status: draft for implementation
+Status: operator deploy, keys, targets, and status implemented; rollback in
+progress; provider firewall reconciliation deferred to OpenTofu
 Scope: AWS, DigitalOcean, Google Cloud (GCP)
 Date: 2026-11-24
 Revision: post-review remediation
@@ -25,6 +26,29 @@ Fixed constraints, restated so every section can be checked against them:
 - A systemd user timer is the fallback when the agent is not used.
 - AWS SSM State Manager is optional, AWS only, and never the transport.
 - OpenTofu provisions infrastructure, including registries, per provider.
+
+---
+
+## Implementation status
+
+This document is still written as a design; not every section exists in code.
+Where the code exists, it lives here:
+
+- Section 2, the desired-state artifact, is implemented in `src/Narwhal/Cloud/*`
+  (schema, canonical encoding, signature envelope, verifier, generation rules).
+- Section 3, the agent and reconcile engine, is implemented in
+  `src/Narwhal/Reconcile/*`, including signed status publishing, the status
+  wait, and boot-pin validation.
+- Section 4, provider provisioning, is implemented in `deploy/opentofu`.
+- Section 6, the CLI surface, is implemented in `src/Narwhal/Cli/CommandLine.cs`
+  and `src/Narwhal/Commands/{DeployCommand,KeysCommand,TargetsCommand}.cs`, with
+  `narwhal status` in `src/Narwhal/Reconcile/StatusCommand.cs`.
+
+Not implemented yet: the `rollback` command (work in progress, do not assume it
+exists), provider firewall reconciliation from the operator side (OpenTofu owns
+ingress at apply time; `deploy` only warns on port and ingress mismatches), and
+remote log tailing via `logs --target`. Where this document and the code
+disagree, the code is the state of the world.
 
 ---
 

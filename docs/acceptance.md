@@ -5,7 +5,7 @@ path. `Test` names are `tests/Narwhal.Tests/<File>.cs::<Method>`; `GAP` means no
 test covers the scenario yet. This is a map, not an essay.
 
 Run: `nix develop -c dotnet test tests/Narwhal.Tests --nologo`
-Current suite: 758 passed / 3 skipped / 0 failed (e2e registry tests self-skip).
+Current suite: 943 passed / 3 skipped / 0 failed (e2e registry tests self-skip).
 
 The local-registry e2e is opt-in and self-skips without podman, curl, jq, or a
 pullable `registry:2` image; it may pull that image once and only serves over
@@ -97,7 +97,26 @@ or directly: `nix develop -c bash tests/e2e/local-registry-push.sh`.
 
 | Scenario | Given / When / Then | Test |
 | --- | --- | --- |
-| deploy alias | Given `narwhal deploy`; When parsed and looked up; Then it is accepted and resolves to a command spec | `CommandLineTests.cs::MapsDeployToUp` (parser only; dispatch to `up`: GAP) |
+| deploy spec | Given `narwhal deploy`; When parsed and looked up; Then it resolves to its own `deploy` spec whose usage names `--target` | `CommandLineTests.cs::ResolvesDeployToItsOwnSpec`, `DeployCommandTests.cs::DeployWithoutTargetResolvesToTheDeploySpec` (parser only; dispatch to `up` without a target: GAP) |
+| up rejects --target | Given `up --target prod`; When parsed; Then a usage error names the unknown option `--target` | `DeployCommandTests.cs::DeployCommandLineTests.UpRejectsTarget` (parser; through `App.Main` exit 1: GAP) |
+| deploy parse | Given `deploy api --target prod --dry-run --generation 7 --no-wait --no-build`; When parsed; Then the positional and every cloud option are captured | `DeployCommandTests.cs::DeployCommandLineTests.DeployParsesItsTargetAndCloudOptions` |
+| first deploy | Given no current desired artifact; When deploy runs; Then generation 1 is published as `g1` then `desired`, exit 0 | `DeployCommandTests.cs::GivenNoCurrentArtifactWhenDeployRunsThenGenerationIsOne` |
+| generation advance | Given current generation 41; When deploy runs; Then it publishes 42 | `DeployCommandTests.cs::GivenGeneration41WhenDeployRunsThenGenerationIs42` |
+| generation conflict | Given current generation 41; When `--generation 41`; Then exit 5 and nothing is published | `DeployCommandTests.cs::GivenGeneration41WhenDeployIsAskedFor41ThenItFailsWithExitFive` |
+| explicit next generation | Given current generation 41; When `--generation 42`; Then 42 is published | `DeployCommandTests.cs::GivenGeneration41WhenDeployIsAskedFor42ThenItPublishes42` |
+| dry run withholds artifact | Given `--dry-run`; When deploy runs; Then the images are built and pushed, nothing is signed or published, exit 0 | `DeployCommandTests.cs::GivenADryRunWhenDeployRunsThenNoArtifactIsPublished` |
+| dry run skips build | Given `--dry-run --no-build`; When deploy runs; Then images are not built but are still pushed | `DeployCommandTests.cs::GivenADryRunWithNoBuildWhenDeployRunsThenImagesAreNotBuilt` |
+| publish order | When deploy publishes; Then the `g<n>` tag is pushed before `desired` | `DeployCommandTests.cs::GivenPublishWhenDeployRunsThenTheGenerationTagIsPushedBeforeDesired` |
+| recheck race | Given the re-read `desired` digest differs from the published one; When deploy runs; Then exit 5 `generation_conflict` | `DeployCommandTests.cs::GivenARecheckMismatchWhenDeployRunsThenItFailsWithExitFive` |
+| status wait timeout | Given the target never reports the generation; When deploy waits; Then exit 3 | `DeployCommandTests.cs::GivenAStatusWaitTimeoutWhenDeployRunsThenItFailsWithExitThree` |
+| empty status keys | Given a target without `status_keys`; When deploy waits; Then exit 5 naming `status_keys` and the status is never awaited | `DeployCommandTests.cs::GivenTargetsWithoutStatusKeysWhenDeployWaitsThenItFailsWithExitFive` |
+| --no-wait | Given `--no-wait`; When deploy runs; Then exit 0 and the status is never awaited | `DeployCommandTests.cs::GivenNoWaitWhenDeployRunsThenTheStatusIsNeverAwaited` |
+| ingress mismatch warnings | Given published host ports and ingress rules that do not match; When deploy runs; Then both directions of the mismatch are emitted as warnings | `DeployCommandTests.cs::GivenUnmatchedPortsAndIngressWhenDeployRunsThenBothWarningsAreEmitted` |
+| unknown target | Given `--target nope`; When deploy; Then a usage error names the known targets | `DeployCommandTests.cs::GivenAnUnknownTargetWhenDeployRunsThenItFailsWithAUsageError` |
+| missing key file | Given a `cloud.signing_key` path that does not exist; When deploy; Then a usage error names the signing key | `DeployCommandTests.cs::GivenAMissingSigningKeyFileWhenDeployRunsThenItFailsWithAUsageError` |
+| target arch not built | Given the target arch's system is absent from `build.systems`; When deploy; Then a usage error names the system and the configured ones | `DeployCommandTests.cs::GivenATargetArchTheManifestDoesNotBuildWhenDeployRunsThenItFailsWithAUsageError` |
+| prebuilt rejection | Given a prebuilt service; When deploy; Then a usage error names the service and says v1 cannot push it | `DeployCommandTests.cs::GivenAPrebuiltServiceWhenDeployRunsThenItFailsWithAUsageError` |
+| subset rejection | Given images resolved for fewer services than the manifest has; When the payload is built; Then it fails because a manifest service has no resolved image | `DesiredPayloadBuilderTests.cs::ServiceWithoutResolvedImageFailsClosed` (payload-builder rule; positional service subsets through `deploy`: GAP) |
 | host not configured | Given `build.systems` excludes the host; When `up`; Then exit 1 names the host and the fix | `MultiPlatformIntegrationTests.cs::UpFailsWhenTheHostIsNotConfigured` |
 | dependency closure | Given `up api` and `api` depends on `db`; When up; Then `db` is started too, dependencies first | GAP |
 | network and volumes | Given named volumes; When up; Then the project network and named volumes exist before `run` | GAP |
@@ -108,6 +127,30 @@ or directly: `nix develop -c bash tests/e2e/local-registry-push.sh`.
 | reuse host lock | Given a matching host entry whose store path exists; When up; Then the archive is reused instead of rebuilt | GAP (only the resulting lock write is covered) |
 | --wait bounds | Given `--wait -1` or `--wait 99999`; When up; Then exit 1 before touching podman | GAP |
 | JSON result | Given `up --json`; When up; Then the trailing `ps` JSON shape is emitted | GAP |
+
+## keys
+
+| Scenario | Given / When / Then | Test |
+| --- | --- | --- |
+| generate and export round-trip | Given a temporary path; When `keys generate --out` then `keys export-public --key`; Then exit 0, the file exists, and the key id appears in both outputs | `KeysCommandTests.cs::GivenATemporaryDirectoryWhenKeysGenerateRunsThenTheKeyRoundTrips` |
+| private file mode | Given a generated key; When the file mode is checked; Then it is user read/write only (0600) | `KeysCommandTests.cs::GivenAGeneratedKeyWhenTheFileModeIsCheckedThenItIsPrivate` (skipped on Windows) |
+| refuse overwrite | Given an existing key file; When generate runs again without `--force`; Then a usage error names `--force` and the file is unchanged | `KeysCommandTests.cs::GivenAnExistingKeyFileWhenGenerateRunsAgainWithoutForceThenItRefuses` |
+| force overwrite | Given an existing key file; When generate runs with `--force`; Then exit 0 and the file is replaced | `KeysCommandTests.cs::GivenAnExistingKeyFileWhenGenerateRunsWithForceThenItOverwrites` |
+| export missing key | Given a nonexistent path; When `keys export-public --key`; Then a usage error says the key file was not found | `KeysCommandTests.cs::GivenAMissingKeyFileWhenExportPublicRunsThenItFails` |
+| no subcommand | Given `narwhal keys`; When run; Then a usage error says a subcommand is needed | `KeysCommandTests.cs::GivenNoSubcommandWhenKeysRunsThenItFails` |
+| unknown subcommand | Given `keys rotate`; When run; Then a usage error names the unknown subcommand | `KeysCommandTests.cs::GivenAnUnknownSubcommandWhenKeysRunsThenItFails` |
+| JSON export | Given `keys export-public` with JSON; Then `key_id` is 16 hex characters and `public_key` decodes to 32 bytes | `KeysCommandTests.cs::GivenExportPublicWhenJsonIsRequestedThenItEmitsKeyIdAndPublicKey` |
+| parse | Given `keys generate --out <path>`; When parsed; Then the `out` value and `generate` positional are captured | `DeployCommandTests.cs::DeployCommandLineTests.KeysGenerateParsesItsOptions` |
+
+## targets
+
+| Scenario | Given / When / Then | Test |
+| --- | --- | --- |
+| text listing | Given two targets with `prod` as default; When `narwhal targets`; Then each name (with the default marker), target id, provider, region, arch, selector, ingress, desired and status repository paths, public address, firewall id and status key count are printed | `TargetsCommandTests.cs::GivenConfiguredTargetsWhenTargetsRunsInTextModeThenItListsTheDefaultMarkerAndFields` |
+| JSON listing | Given the same manifest; When `targets --json`; Then an array carries name, default, target_id, provider, region, arch, selector, ingress, repositories and status_key_ids, and omits unset optional fields | `TargetsCommandTests.cs::GivenConfiguredTargetsWhenTargetsRunsInJsonModeThenItEmitsAnArray` |
+| no cloud targets | Given a manifest without `[cloud]`; When targets; Then a usage error says no targets are configured | `TargetsCommandTests.cs::GivenAManifestWithoutCloudTargetsWhenTargetsRunsThenItFails` |
+| empty targets table | Given `[cloud]` without a `targets` table; When targets; Then the same usage error | `TargetsCommandTests.cs::GivenAnEmptyTargetsTableWhenTargetsRunsThenItFails` |
+| parse | Given `targets --json`; When parsed; Then `--json` is set | `DeployCommandTests.cs::DeployCommandLineTests.TargetsParsesTheJsonFlagOnly` |
 
 ## down
 
@@ -236,7 +279,7 @@ Command-level gaps (no `App.Main` acceptance test):
 1. `init`: all scenarios (scaffold, name, overwrite guard, `--force`, `--narwhal-ref`, sanitisation).
 2. `plan`: human table, every status value, prebuilt rows, stale warning, no-lock note, `--refresh`.
 3. `build`: failing nix build (exit 2), `--locked` success, `--no-load` assertion, `--rebuild`, prebuilt filtering, no buildable services, atomic lock write.
-4. `up`/`deploy`: dependency closure, network/volume creation, health waiting, prebuilt pull, host-lock reuse, `--no-build`, `--build`+`--no-build`, `--wait` bounds, `--json`; docker `up` at the command level.
+4. `up`/`deploy`: dependency closure, network/volume creation, health waiting, prebuilt pull, host-lock reuse, `--no-build`, `--build`+`--no-build`, `--wait` bounds, `--json`; docker `up` at the command level; dispatch to `up` when `deploy` has no target.
 5. `down`: all scenarios.
 6. `ps`: human and JSON output.
 7. `logs`: missing container, unknown service, podman/docker argument forwarding through the command.
@@ -246,5 +289,6 @@ Command-level gaps (no `App.Main` acceptance test):
 11. Exit codes with no end-to-end test: 2 (build failure), 130 (interrupt), 3 for missing tool/container.
 12. JSON shapes not asserted: `build`, `verify`, `up`, `down`, `ps`, error envelope; `version --json` is plain text by design.
 13. Runtime: unknown `runtime` through `App.Main` (exit 1), docker push with a collected archive (exit 3), and reconcile under `runtime = "docker"` (the agent path is podman-only).
+14. Cloud commands through `App.Main`: `deploy`, `keys`, `targets`, and `status` exit-code mapping and manifest/config loading are exercised only at the command and unit level, not end to end.
 
-Out of scope this round: fake-harness extraction, cloud work.
+Out of scope this round: fake-harness extraction, cloud host-side and provider-side work beyond the operator commands mapped above.

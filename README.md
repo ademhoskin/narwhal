@@ -303,12 +303,110 @@ long as each locked image is still loaded locally (podman only).
 | `narwhal push [svc…] [--system sys]…` | push one image, or a multi-arch OCI index when several platforms are selected |
 | `narwhal verify [svc…] [--system sys]…` | rebuild every service/system and prove it reproduces from the lock |
 | `narwhal version` | print the version |
+| `narwhal deploy [svc…] [--target <name>] [--dry-run] [--generation <n>] [--no-wait]` | cloud path: build and push images, sign and publish the desired artifact (see Cloud deploy) |
+| `narwhal targets [--json]` | list configured cloud targets and their derived registry paths |
+| `narwhal keys generate --out <path> [--force]` or `narwhal keys export-public --key <path>` | generate the Ed25519 desired-state signing key, or print its public form |
 
 Global options: `--file <path>`, `--lock <path>`, `-C/--dir <path>`, `--json`,
 `-v/--verbose`, `--no-color`, `-h/--help`.
 
 Exit codes: `0` success, `1` usage/manifest, `2` build failure, `3` container/tool
 failure, `4` reproducibility mismatch, `130` interrupted.
+
+## Cloud deploy
+
+`narwhal deploy` sends a project to a VM instead of running it locally. The
+design lives in `docs/cloud.md`; this section describes what the code does
+today.
+
+### Manifest configuration
+
+Cloud targets are declared in `narwhal.toml`. The loader accepts exactly these
+keys (anything else is a load error):
+
+```toml
+[cloud]
+image_registry = "registry.example.com"  # required for deploy
+state_registry = "state.example.net"     # optional; defaults to image_registry
+signing_key = "~/.config/narwhal/keys/prod.pem"   # Ed25519 desired-state key
+default_target = "prod"                  # target used when --target is omitted
+
+[cloud.targets.prod]
+provider = "aws"                # aws, digitalocean, or gcp
+region = "us-east-1"            # non-empty
+arch = "amd64"                  # amd64 or arm64
+selector = { stack = "prod" }   # required, non-empty table of strings
+ingress = [                     # optional; empty by default
+  { protocol = "tcp", port = 8080, source = ["203.0.113.0/24"] }
+]
+public_address = "203.0.113.10"  # optional; OpenTofu public_address output
+firewall_id = "sg-0123"          # optional; OpenTofu firewall resource id
+
+[cloud.targets.prod.status_keys]  # optional per-host status public keys
+"<16 hex key id>" = "base64(32-byte public key)"  # id must match the key
+```
+
+### Infrastructure
+
+Infrastructure comes from `deploy/opentofu`: one VM per target running rootless
+podman, plus the image, desired-state, and status registry repositories. The
+modules create firewalls with no ingress rules; OpenTofu owns ingress at apply
+time. See `deploy/opentofu/README.md`.
+
+### Operator flow
+
+```sh
+narwhal keys generate --out ~/.config/narwhal/keys/prod.pem
+narwhal deploy --target prod          # build, push, sign, publish, wait
+narwhal targets                       # list targets and their registry paths
+narwhal status --target <target_id>   # fetch and verify signed host status
+```
+
+`deploy` without `--target` and without `cloud.default_target` behaves exactly
+like `narwhal up`. With a target it maps the target arch to a build system
+(`amd64` to `x86_64-linux`, `arm64` to `aarch64-linux`, which must be in
+`build.systems`), builds and pushes every service image to the image registry,
+reads the current desired artifact to pick the next generation (one more than
+the current one, or the value of `--generation`, which must be higher than the
+current generation), signs the payload, publishes it under `g<n>` and then
+`desired` tags, re-reads `desired` to detect a concurrent deploy, and waits for
+the target's signed status to report the generation. `--no-wait` skips the
+wait, and `--wait <seconds>` bounds it (default `deploy.wait_seconds`).
+`--dry-run` builds and pushes the images but stops before signing anything.
+`--build` forces a rebuild, `--no-build` skips building.
+
+`status` reads the host agent config (`--config`, default `/etc/narwhal/agent.toml`),
+verifies the signed status artifact against the target's registered status
+public keys, and prints a table or `--json` document. `--target` must equal the
+derived target id. `--watch` re-fetches every five seconds.
+
+Registry credentials come from the environment: `NARWHAL_REGISTRY_USERNAME`,
+`NARWHAL_REGISTRY_PASSWORD`, `NARWHAL_REGISTRY_TOKEN`,
+`NARWHAL_REGISTRY_CREDENTIAL_HELPER`, and `NARWHAL_REGISTRY_INSECURE` for the
+state registry, and the same five names under `NARWHAL_IMAGE_REGISTRY_` for the
+image registry. When both registries are the same endpoint and no image
+credentials are set, the state-registry credentials are reused.
+
+### Trust model
+
+The desired artifact is signed by the operator's Ed25519 key, and the host
+verifies it against boot-pinned trust keys before acting on it. Status comes
+back as a signed artifact from the host, verified against the target's
+registered status public keys. Deploy only ever verifies the prior desired
+artifact with its own signing key, and the v1 payload omits the trust array, so
+every deploy leaves the host's boot pins unchanged.
+
+### v1 limitations
+
+- The operator verifies prior artifacts with its own signing key only.
+- The payload omits the trust array, so boot-pinned trust never changes.
+- Deploy rejects prebuilt services: it will not push an image it did not build.
+- Deploy rejects service subsets: the payload requires an image for every
+  service in the manifest, so `deploy api` fails when the project has more
+  services.
+- Provider firewall reconciliation is not implemented. Deploy only warns when
+  published host ports and target ingress rules do not match; OpenTofu owns
+  ingress at apply time.
 
 ## Development
 
