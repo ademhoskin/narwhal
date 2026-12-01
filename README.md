@@ -436,6 +436,13 @@ project and `nix fmt -- --check .` for the Nix files. Run `dotnet format` and
 
 The AOT publish produces `artifacts/aot/narwhal`, a self-contained binary.
 
+A fully static `static-pie` build with no interpreter is available for portable
+artifacts: `nix build .#musl` produces `result/bin/narwhal`, and
+`nix develop .#musl` provides the musl cross linker plus the
+`nix/musl-cc.sh` wrapper for iterative
+`dotnet publish src/Narwhal -c Release -r linux-musl-x64 -p:StaticExecutable=true -p:CppCompilerAndLinker=$PWD/nix/musl-cc.sh`
+runs.
+
 Design notes:
 
 - The TOML parser and lock serializer are hand-written / source-generated so

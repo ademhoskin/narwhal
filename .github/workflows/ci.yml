@@ -75,6 +75,33 @@ jobs:
           name: narwhal-linux-x64
           path: narwhal-linux-x64
 
+  musl:
+    name: static musl binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: cache Nix store
+        uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-musl-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: |
+            nix-musl-${{ runner.os }}-
+            nix-aot-${{ runner.os }}-
+          gc-max-store-size-linux: 4G
+      - name: build the package
+        run: nix build .#musl
+      - name: smoke test
+        run: |
+          test "$(result/bin/narwhal version)" = "0.1.0"
+          file result/bin/narwhal | grep -q 'static-pie linked'
+          ! readelf -l result/bin/narwhal | grep -q INTERP
+          cp -L result/bin/narwhal narwhal-linux-musl-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: narwhal-linux-musl-x64
+          path: narwhal-linux-musl-x64
+
   example:
     name: example builds, deploys and verifies
     runs-on: ubuntu-latest

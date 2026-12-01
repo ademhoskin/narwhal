@@ -5,6 +5,26 @@
     "hash": "sha256-8JH/zKtNA5k+Zgus4ndlmnne4JcvVNfx9L1G1oCWYkE="
   },
   {
+    "pname": "Microsoft.AspNetCore.App.Runtime.linux-musl-x64",
+    "version": "11.0.0-rc.3.26522.148",
+    "hash": "sha256-Kd38JuSQeokjVF0eMmLBGGBFP600QRUu+7jr7a5/CIk="
+  },
+  {
+    "pname": "Microsoft.NETCore.App.Host.linux-musl-x64",
+    "version": "11.0.0-rc.3.26522.148",
+    "hash": "sha256-BmuJ3LET0bs3lrC5+WExifV8jpxF9n0Ss6byePx0lF8="
+  },
+  {
+    "pname": "Microsoft.NETCore.App.Runtime.linux-musl-x64",
+    "version": "11.0.0-rc.3.26522.148",
+    "hash": "sha256-g9ONUapUpE937bjo5eK+go+BrtF6cLGqc74bOQ8QQ6Q="
+  },
+  {
+    "pname": "Microsoft.NETCore.App.Runtime.NativeAOT.linux-musl-x64",
+    "version": "11.0.0-rc.3.26522.148",
+    "hash": "sha256-blLluhDoaonlTC6cTCpIOFyMf65yVJbJk9+4ZVHVT8g="
+  },
+  {
     "pname": "Tomlyn",
     "version": "2.11.1",
     "hash": "sha256-ZQ21jufa5GRuSvcFmm+se1CHgWtlYzvDYwWkZ3tG6DY="
