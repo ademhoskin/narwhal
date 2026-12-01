@@ -377,6 +377,14 @@ wait, and `--wait <seconds>` bounds it (default `deploy.wait_seconds`).
 `--dry-run` builds and pushes the images but stops before signing anything.
 `--build` forces a rebuild, `--no-build` skips building.
 
+Publishing is fail-closed when the generation tag is rejected: if the registry
+refuses to overwrite an existing `g<n>` tag, the publisher re-reads that tag and
+succeeds only when it already holds the digest being published; otherwise the
+deploy fails with exit 5 rather than moving `desired`. True mutual exclusion,
+however, requires the registry to reject overwrites (immutable generation tags,
+as with ECR, Harbor, or Artifact Registry rules); without that policy concurrent
+deploys are detected by the re-read but not prevented.
+
 `rollback` republishes a previously verified generation as a new, higher
 generation: the `desired` tag never moves backwards, so the host never sees a
 replay. The default source is the active generation named by the target's

@@ -64,14 +64,8 @@ internal sealed class RegistryDesiredArtifactStore(
     {
         var repository = DeployRepositories.DesiredRepository(ctx.Manifest.Name, _target.Target);
         using var client = new OciRegistryClient(stateRegistry, auth, ctx.Reporter, verbose);
-        await client.PushBlobAsync(repository, payload, cancellationToken);
-        await client.PushBlobAsync(repository, signature, cancellationToken);
-        await client.PushBlobAsync(repository, "{}"u8.ToArray(), cancellationToken);
-        var result = await client.PushManifestAsync(
-            repository, $"g{generation}", manifestBytes, DesiredArtifactManifest.ManifestMediaType, cancellationToken);
-        await client.PushManifestAsync(
-            repository, "desired", manifestBytes, DesiredArtifactManifest.ManifestMediaType, cancellationToken);
-        return result.Digest;
+        var publisher = new ArtifactPublisher(new OciArtifactPublishClient(client));
+        return await publisher.PublishAsync(repository, generation, payload, signature, manifestBytes, cancellationToken);
     }
 
     public async Task<string?> RecheckAsync(string expectedDigest, long generation, CancellationToken cancellationToken)
