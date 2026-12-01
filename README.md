@@ -303,8 +303,9 @@ long as each locked image is still loaded locally (podman only).
 | `narwhal push [svc…] [--system sys]…` | push one image, or a multi-arch OCI index when several platforms are selected |
 | `narwhal verify [svc…] [--system sys]…` | rebuild every service/system and prove it reproduces from the lock |
 | `narwhal version` | print the version |
-| `narwhal deploy [svc…] [--target <name>] [--dry-run] [--generation <n>] [--no-wait]` | cloud path: build and push images, sign and publish the desired artifact (see Cloud deploy) |
+| `narwhal deploy [svc…] [--target <name>] [--dry-run] [--generation <n>] [--no-wait] [--wait <seconds>]` | cloud path: build and push images, sign and publish the desired artifact (see Cloud deploy) |
 | `narwhal rollback [--target <name>] [--to-generation <n>] [--no-wait] [--wait <seconds>] [--dry-run]` | cloud path: republish a previously verified generation as a new generation (see Cloud deploy) |
+| `narwhal status [--config <path>] [--target <target_id>] [--json] [--watch]` | verify and print the host's signed status artifact |
 | `narwhal targets [--json]` | list configured cloud targets and their derived registry paths |
 | `narwhal keys generate --out <path> [--force]` or `narwhal keys export-public --key <path>` | generate the Ed25519 desired-state signing key, or print its public form |
 
@@ -316,9 +317,11 @@ failure, `4` reproducibility mismatch, `5` verification failure, `130` interrupt
 
 ## Cloud deploy
 
-`narwhal deploy` sends a project to a VM instead of running it locally. The
-design lives in `docs/cloud.md`; this section describes what the code does
-today.
+`narwhal deploy` sends a project to a Linux host you already run. The host and
+the OCI registry are yours. narwhal has no provider integration: it does not
+create, size, address, firewall, or name the host, and it makes no cloud
+provider API calls. The design lives in `docs/cloud.md`, and the extension
+seams are listed under [Plug points](docs/cloud.md#5-plug-points).
 
 ### Manifest configuration
 
@@ -328,31 +331,28 @@ keys (anything else is a load error):
 ```toml
 [cloud]
 image_registry = "registry.example.com"  # required for deploy
-state_registry = "state.example.net"     # optional; defaults to image_registry
+state_registry = "state.example.net"     # optional, defaults to image_registry
 signing_key = "~/.config/narwhal/keys/prod.pem"   # Ed25519 desired-state key
 default_target = "prod"                  # target used when --target is omitted
 
 [cloud.targets.prod]
-provider = "aws"                # aws, digitalocean, or gcp
-region = "us-east-1"            # non-empty
+provider = "aws"                # identity label only: aws, digitalocean, or gcp
+region = "us-east-1"            # identity label, non-empty
 arch = "amd64"                  # amd64 or arm64
 selector = { stack = "prod" }   # required, non-empty table of strings
-ingress = [                     # optional; empty by default
+ingress = [                     # optional declared ingress, signed but not applied
   { protocol = "tcp", port = 8080, source = ["203.0.113.0/24"] }
 ]
-public_address = "203.0.113.10"  # optional; OpenTofu public_address output
-firewall_id = "sg-0123"          # optional; OpenTofu firewall resource id
+public_address = "203.0.113.10"  # optional, informational only
+firewall_id = "sg-0123"          # optional, informational only
 
 [cloud.targets.prod.status_keys]  # optional per-host status public keys
 "<16 hex key id>" = "base64(32-byte public key)"  # id must match the key
 ```
 
-### Infrastructure
-
-Infrastructure comes from `deploy/opentofu`: one VM per target running rootless
-podman, plus the image, desired-state, and status registry repositories. The
-modules create firewalls with no ingress rules; OpenTofu owns ingress at apply
-time. See `deploy/opentofu/README.md`.
+`provider`, `region`, `arch`, and `selector` are signed identity labels. They
+derive the target id and registry paths. They do not select a provider adapter,
+because there is no adapter to select.
 
 ### Operator flow
 
@@ -363,6 +363,11 @@ narwhal rollback --target prod        # republish the active generation as a new
 narwhal targets                       # list targets and their registry paths
 narwhal status --target <target_id>   # fetch and verify signed host status
 ```
+
+Before the host can converge, it needs rootless podman, the `narwhal` user with
+lingering enabled, `agent.toml`, boot pins, an effective trust set, a status
+key, and the systemd user units. narwhal does not create those. See
+`docs/cloud.md` for the paths and the host setup contract.
 
 `deploy` without `--target` and without `cloud.default_target` behaves exactly
 like `narwhal up`. With a target it maps the target arch to a build system
@@ -377,28 +382,29 @@ wait, and `--wait <seconds>` bounds it (default `deploy.wait_seconds`).
 `--dry-run` builds and pushes the images but stops before signing anything.
 `--build` forces a rebuild, `--no-build` skips building.
 
-Publishing is fail-closed when the generation tag is rejected: if the registry
+Publishing is fail-closed when the generation tag is rejected. If the registry
 refuses to overwrite an existing `g<n>` tag, the publisher re-reads that tag and
-succeeds only when it already holds the digest being published; otherwise the
-deploy fails with exit 5 rather than moving `desired`. True mutual exclusion,
-however, requires the registry to reject overwrites (immutable generation tags,
-as with ECR, Harbor, or Artifact Registry rules); without that policy concurrent
-deploys are detected by the re-read but not prevented.
+succeeds only when it already holds the digest being published. Otherwise the
+deploy fails with exit 5 rather than moving `desired`. Atomic allocation needs
+immutable generation tags: true mutual exclusion requires the registry to
+reject overwrites of `g<n>` tags, as with ECR, Harbor, or Artifact Registry
+rules. Without that policy, concurrent deploys are detected by the re-read but
+not prevented.
 
 `rollback` republishes a previously verified generation as a new, higher
-generation: the `desired` tag never moves backwards, so the host never sees a
+generation. The `desired` tag never moves backwards, so the host never sees a
 replay. The default source is the active generation named by the target's
-signed status, and `--to-generation <n>` selects an explicit source. Rollback
-does not scan the registry's `g<n>` tags, so only the current desired artifact
-or the signed status names a recoverable generation. Without a signed active
-generation and without `--to-generation`, it fails with exit 5 and asks for
-`--to-generation`. As with deploy, `--no-wait` skips the status wait, `--wait
-<seconds>` bounds it, and `--dry-run` prints the plan without publishing.
+signed status, and `--to-generation <n>` selects an explicit source. Without a
+signed active generation and without `--to-generation`, it fails with exit 5
+and asks for `--to-generation`. As with deploy, `--no-wait` skips the status
+wait, `--wait <seconds>` bounds it, and `--dry-run` prints the plan without
+publishing.
 
-`status` reads the host agent config (`--config`, default `/etc/narwhal/agent.toml`),
-verifies the signed status artifact against the target's registered status
-public keys, and prints a table or `--json` document. `--target` must equal the
-derived target id. `--watch` re-fetches every five seconds.
+`status` reads the host agent config (`--config`, default
+`/etc/narwhal/agent.toml`), verifies the signed status artifact against the
+target's registered status public keys, and prints a table or `--json`
+document. `--target` must equal the derived target id. `--watch` re-fetches
+every five seconds.
 
 Registry credentials come from the environment: `NARWHAL_REGISTRY_USERNAME`,
 `NARWHAL_REGISTRY_PASSWORD`, `NARWHAL_REGISTRY_TOKEN`,
@@ -410,23 +416,22 @@ credentials are set, the state-registry credentials are reused.
 ### Trust model
 
 The desired artifact is signed by the operator's Ed25519 key, and the host
-verifies it against boot-pinned trust keys before acting on it. Status comes
+verifies it against its effective trust set before acting on it. Status comes
 back as a signed artifact from the host, verified against the target's
-registered status public keys. Deploy only ever verifies the prior desired
-artifact with its own signing key, and the v1 payload omits the trust array, so
-every deploy leaves the host's boot pins unchanged.
+registered status public keys. The v1 deploy path omits the payload trust
+array, so an ordinary deploy leaves the host's trust set unchanged. Rotation
+requires a dual-signed payload from a signer outside the operator deploy path.
 
 ### v1 limitations
 
 - The operator verifies prior artifacts with its own signing key only.
-- The payload omits the trust array, so boot-pinned trust never changes.
+- The payload omits the trust array, so deploy never rotates trust.
 - Deploy rejects prebuilt services: it will not push an image it did not build.
 - Deploy rejects service subsets: the payload requires an image for every
   service in the manifest, so `deploy api` fails when the project has more
   services.
-- Provider firewall reconciliation is not implemented. Deploy only warns when
-  published host ports and target ingress rules do not match; OpenTofu owns
-  ingress at apply time.
+- Firewall reconciliation and DNS are not implemented. Deploy only warns when
+  published host ports and target ingress rules do not match.
 
 ## Development
 

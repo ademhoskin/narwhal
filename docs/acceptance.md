@@ -316,4 +316,4 @@ Command-level gaps (no `App.Main` acceptance test):
     `rollback` exit-code mapping and manifest/config loading are exercised only
     at the command and unit level, not end to end.
 
-Out of scope this round: fake-harness extraction, cloud host-side and provider-side work beyond the operator commands mapped above.
+Out of scope this round: fake-harness extraction and the culled cloud surface: infrastructure provisioning, cloud provider APIs, firewall reconciliation, secrets managers, remote log streaming, agent self-upgrade through deploy, multi-host, multi-region, autoscaling, TLS termination, and DNS.

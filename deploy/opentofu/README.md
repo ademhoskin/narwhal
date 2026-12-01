@@ -1,5 +1,10 @@
 # narwhal cloud provisioning (OpenTofu)
 
+> These modules are unsupported drafts outside narwhal's scope. They are not
+> maintained as part of the tool. narwhal does not provision, size, firewall,
+> or DNS anything, and the supported product assumes an operator-provided host
+> and registry. Nothing below is part of the narwhal contract.
+
 OpenTofu modules that provision one narwhal target on AWS, DigitalOcean, or
 Google Cloud, implementing `docs/cloud.md` section 4. Azure is out of scope.
 Nothing in these modules touches `src/` or the provider-neutral runtime.
